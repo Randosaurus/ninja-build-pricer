@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.11.0
+// @version      0.12.0
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -154,7 +154,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.11.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.12.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -670,7 +670,7 @@ function hideHref(link) {
     hrefWatchers.set(link, watcher);
 }
 
-const ADD_LABEL = 'Add to list ';
+const ADD_LABEL = 'Add to list · Num + ';
 const LINK_FONT_SIZE = '14px';
 
 function relabelLink(link) {
@@ -778,7 +778,7 @@ function ensureOverlayBar() {
     };
     // display:contents lets the pills sit in ninja's flex row like direct children.
     link.after(el('span', { id: 'nbp-overlay-bar', style: 'display:contents;' },
-        pill('Skip', skipSlot), pill('Finish', () => finishCollect())));
+        pill('Skip · Num −', skipSlot), pill('Finish', () => finishCollect())));
 }
 
 // The user opens an item window by hand while collecting: treat it like one the script
@@ -834,6 +834,28 @@ function saveSlot(dialog, link) {
     return true;
 }
 
+// Numpad + / Numpad − while collecting 1 by 1: add the open item window with the mods as they
+// are, or skip the slot, without touching the mouse. The keys of the number row do not count,
+// and nothing happens while a text or number field has the focus, where + and − are typing.
+function onHotkey(event) {
+    if (!collecting || collectMode !== 'manual' || event.repeat) return;
+    if (event.code !== 'NumpadAdd' && event.code !== 'NumpadSubtract') return;
+    const target = event.target;
+    if (target && target.closest && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.code === 'NumpadSubtract') {
+        skipSlot();
+        return;
+    }
+    const dialog = document.querySelector('[role="dialog"][data-nbp-slot]');
+    const link = dialog && itemLink(dialog);
+    if (!link || dialog.getAttribute('data-nbp-slot') !== String(collectIndex)) return;
+    if (!saveSlot(dialog, link)) return;
+    closeModal();
+    setTimeout(nextSlot, 400);
+}
+
 function startCollect(mode = 'manual') {
     if (!filter.gear && !filter.tree && !filter.flasks) {
         log(filter.gems ? 'Gems need no collecting. Press PRICE ALL.' : 'Tick at least one category first.', 'warn');
@@ -860,7 +882,7 @@ function startCollect(mode = 'manual') {
     } else {
         log(done
             ? `Continuing with the open slots (${done} of ${total} done).`
-            : 'Collecting: pick the mods, then click "Add to list" in the item window (or Skip).');
+            : 'Collecting: pick the mods, then click "Add to list" in the item window (or Skip). Keys: Numpad + adds, Numpad - skips.');
     }
     nextSlot();
 }
@@ -1308,6 +1330,7 @@ function init() {
     loadRatesForPage();
     document.addEventListener('click', onSlotButtonClick, true);
     document.addEventListener('click', onLinkClick, true);
+    document.addEventListener('keydown', onHotkey, true);
     setInterval(ensureOverlayBar, 300);
 
     // ninja is a single page app: reload the saved queries when the build changes.
