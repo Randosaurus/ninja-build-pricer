@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.1.3
+// @version      1.1.4
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -212,7 +212,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.1.3', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.1.4', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -1241,14 +1241,43 @@ function cheapestMedian(values) {
     return { median, lowest: usable[0], used: usable.length };
 }
 
+// Takes a stat out of the saved query of a slot. Returns whether it was in there.
+function dropStat(slot, id) {
+    const groups = (slot.query.query && slot.query.query.stats) || [];
+    let removed = false;
+    for (const group of groups) {
+        const kept = (group.filters || []).filter((f) => f.id !== id);
+        if (kept.length !== (group.filters || []).length) removed = true;
+        group.filters = kept;
+    }
+    slot.query.query.stats = groups.filter((group) => group.filters.length);
+    return removed;
+}
+
+// ninja sometimes puts a stat into its search that the trade site does not know (PoE 2: the pseudo stat for
+// rarity). The trade site then refuses the whole search and names the stat. Such a stat is removed from the
+// saved query for good and the search is sent again, so this costs one extra request only once.
+async function searchSlot(slot) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+        const search = await tradeRequest({
+            method: 'POST',
+            url: `${TRADE_API}${CFG.searchPath(slot.league)}`,
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            data: JSON.stringify({ query: slot.query.query, sort: slot.query.sort || { price: 'asc' } }),
+        });
+        if (search.status === 200) return { search };
+        const message = errorText(search);
+        const unknown = /Unknown stat provided: (\S+)/.exec(message);
+        if (!unknown || !dropStat(slot, unknown[1])) return { error: message };
+        saveState();
+        log(`${slot.label}: removed the unknown stat ${unknown[1]}`, 'warn');
+    }
+    return { error: 'the search kept containing unknown stats' };
+}
+
 async function priceSlot(slot) {
-    const search = await tradeRequest({
-        method: 'POST',
-        url: `${TRADE_API}${CFG.searchPath(slot.league)}`,
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        data: JSON.stringify({ query: slot.query.query, sort: slot.query.sort || { price: 'asc' } }),
-    });
-    if (search.status !== 200) return { error: errorText(search) };
+    const { search, error } = await searchSlot(slot);
+    if (error) return { error };
     const found = JSON.parse(search.text);
     const ids = (found.result || []).slice(0, PRICE_SAMPLE);
     if (!ids.length) return { median: null, lowest: null, used: 0, total: found.total || 0 };
