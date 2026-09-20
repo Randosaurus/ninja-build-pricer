@@ -15,7 +15,7 @@ The list shows the median price, the lowest price and the share of the total for
 * **COLLECT 1 BY 1** opens the items one after another. The mods are chosen in ninja's item window. "Add to list" adds the item, "Skip" skips it. Hotkeys: Numpad + adds, Numpad - skips.
 * **COLLECT ALL** adds all items with ninja's default mods. The default search is narrow, so some items return no results.
 * While COLLECT 1 BY 1 is running, ninja's own Trade button on an item adds that item.
-* Trinkets (Path of Exile 1) are ignored. Charms (Path of Exile 2) count as gear.
+* Trinkets (Path of Exile 1) are ignored. Charms (Path of Exile 2) count as gear slots.
 
 ## List
 
@@ -30,5 +30,5 @@ The list shows the median price, the lowest price and the share of the total for
 
 Item prices: median of the first 10 listings on pathofexile.com/trade, and the lowest listing. Currency rates come from poe.ninja. Prices are shown in div from one divine upwards, otherwise in chaos (Path of Exile 1) or exalted (Path of Exile 2).
 
-Gems: Path of Exile 1 prices skill gems, Path of Exile 2 only lineage support gems. Gem prices come from poe.ninja and are not checked against the trade site.
+Gems: Path of Exile 1 prices all gems, Path of Exile 2 only lineage support gems. Gem prices come from poe.ninja and are not checked against the trade site.
 
