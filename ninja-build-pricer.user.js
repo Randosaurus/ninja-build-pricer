@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.1.12
+// @version      1.1.13
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -146,6 +146,8 @@ const CHECKBOX_CSS = `
     border: solid #fff; border-width: 0 2px 2px 0;
     transform: translate(0, -1px) rotate(45deg);
 }
+#nbp-panel input[type="checkbox"]:indeterminate { background: #10b981; border-color: #10b981; }
+#nbp-panel input[type="checkbox"]:indeterminate::after { content: ''; width: 8px; height: 2px; background: #fff; }
 #nbp-panel input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 `;
 
@@ -211,7 +213,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.1.12', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.1.13', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -489,11 +491,17 @@ function renderTable() {
     table.append(el('tr', { style: 'color:#9ca3af; text-align:left;' },
         ...['Item', 'Median', 'Lowest', 'Listings', 'Share', ''].map((t) => el('th', { textContent: t, style: 'padding:6px 8px;' }))));
 
-    // A group's header row: click to fold. Returns whether the group is unfolded.
-    const groupHeader = (cat, title, median, lowest, count, share) => {
+    // A group's header row: click to fold. Its box ticks or unticks every entry of the group at once (a dash when
+    // only some are ticked). Returns whether the group is unfolded.
+    const groupHeader = (cat, title, median, lowest, count, share, master) => {
         const open = folds[cat];
+        const box = tick(master.all, () => master.toggle());
+        box.indeterminate = !master.all && master.some;
+        box.addEventListener('click', (event) => event.stopPropagation()); // not a click on the header: do not fold
+        const first = el('td', { style: 'padding:6px 8px;' }, el('div', { style: 'display:flex; align-items:center;' },
+            box, `${open ? '▾' : '▸'} ${title}`));
         const head = el('tr', { style: 'border-top:1px solid #374151; background:#131722; font-weight:bold; cursor:pointer; user-select:none;' },
-            cell(`${open ? '▾' : '▸'} ${title}`), cell(median, 'white-space:nowrap;'), cell(lowest, 'white-space:nowrap;'),
+            first, cell(median, 'white-space:nowrap;'), cell(lowest, 'white-space:nowrap;'),
             cell(count), cell(share), cell(''));
         head.onclick = () => { folds[cat] = !folds[cat]; renderTable(); };
         table.append(head);
@@ -513,7 +521,16 @@ function renderTable() {
         const median = sumOf(priced, 'median');
         const open = groupHeader(cat, `${title} (${list.length})`,
             priced.length ? fmtPrice(median) : '-', priced.length ? fmtPrice(sumOf(priced, 'lowest')) : '-',
-            `${priced.length}/${onList.length}`, priced.length ? shareOf(median) : '-');
+            `${priced.length}/${onList.length}`, priced.length ? shareOf(median) : '-', {
+                all: onList.length === list.length,
+                some: onList.length > 0,
+                toggle: () => {
+                    const on = onList.length !== list.length; // not all ticked: tick all, otherwise untick all
+                    for (const slot of list) slot.on = on;
+                    saveState();
+                    renderTable();
+                },
+            });
         if (!open) continue;
         const sorted = [...list].sort((a, b) => ((b.result && b.result.median) || -1) - ((a.result && a.result.median) || -1));
         for (const slot of sorted) {
@@ -559,7 +576,15 @@ function appendGems(groupHeader, cell, tick, shareOf, table) {
     const known = gemsPriced().length;
     const onCount = gems.filter(gemOn).length;
     const open = groupHeader('gems', `Gems (${gems.length})`, known ? fmtPrice(total) : '-', '-',
-        known ? `${known}/${onCount}` : '-', known ? shareOf(total) : '-');
+        known ? `${known}/${onCount}` : '-', known ? shareOf(total) : '-', {
+            all: onCount === gems.length,
+            some: onCount > 0,
+            toggle: () => {
+                gemsOff = onCount === gems.length ? [...new Set(gems.map(gemKey))] : [];
+                saveState();
+                renderTable();
+            },
+        });
     if (!open) return;
     const sorted = [...gems].sort((a, b) => ((b.result && b.result.chaos) || -1) - ((a.result && a.result.chaos) || -1));
     for (const gem of sorted) {
