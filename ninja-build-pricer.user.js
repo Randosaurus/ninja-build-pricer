@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.6.0
+// @version      0.6.1
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -112,7 +112,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); resize:both; overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.6.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.6.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:10px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
@@ -772,8 +772,10 @@ function gemRows() {
             && !/item provided/i.test(row.textContent) && !row.closest('#nbp-panel, [role="dialog"]'));
 }
 
+// Only events on the page's elements; the real mouse pointer and the scroll position are not touched.
+// No `view` option: inside Tampermonkey's sandbox `window` is a proxy that MouseEvent rejects.
 const fireMouse = (node, types) => types.forEach((type) => node.dispatchEvent(
-    new MouseEvent(type, { bubbles: true, cancelable: true, view: window })));
+    new MouseEvent(type, { bubbles: true, cancelable: true })));
 
 // null when no tooltip showed up
 async function gemTooltipCorrupted(row, name) {
@@ -893,6 +895,9 @@ async function runAll() {
             saveState();
             renderTable();
         }
+    } catch (e) {
+        log(`Run failed: ${e.message}`, 'error');
+        console.error('[ninja-build-pricer]', e);
     } finally {
         running = false;
         setStatus('IDLE');
