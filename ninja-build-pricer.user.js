@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.9.0
+// @version      0.10.0
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -35,6 +35,7 @@ let gems = [];                 // [{ name, level, quality, corrupted, result }] 
 const CATEGORIES = [['gear', 'Gear'], ['tree', 'Jewels'], ['gems', 'Gems'], ['flasks', 'Flasks']];
 let filter = { gear: true, tree: true, gems: true, flasks: true };
 let cats = {};                 // slot index -> category, known once the slot's window was opened
+let gemsOff = [];              // gem keys (name, level, quality, corrupted) the user unticked in the list
 const folds = { gear: true, tree: true, gems: false, flasks: true }; // which groups of the table are unfolded (not saved)
 let rates = {};                // currency code -> value in chaos, from poe.ninja's economy
 let ratesAt = 0;               // when `rates` were fetched (ms)
@@ -65,6 +66,7 @@ function loadState() {
     skipped = saved && Array.isArray(saved.skipped) ? saved.skipped : [];
     gems = saved && Array.isArray(saved.gems) ? saved.gems : [];
     cats = (saved && saved.cats) || {};
+    gemsOff = (saved && saved.gemsOff) || [];
     if (saved && saved.skipped === undefined && saved.resumeIndex) {
         // Older saves only knew a resume position: what lies before it without a query was skipped.
         for (let i = 0; i < saved.resumeIndex; i++) {
@@ -78,7 +80,7 @@ function loadState() {
 }
 
 function saveState() {
-    GM_setValue(storeKey(), JSON.stringify({ savedAt: Date.now(), skipped, gems, cats, slots }));
+    GM_setValue(storeKey(), JSON.stringify({ savedAt: Date.now(), skipped, gems, gemsOff, cats, slots }));
 }
 
 // ── UI ──────────────────────────────────────────────────────────────
@@ -151,7 +153,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.9.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.10.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -186,6 +188,7 @@ function buildUi() {
         slots = [];
         skipped = [];
         gems = [];
+        gemsOff = [];
         cats = {};
         saveState();
         renderTable();
@@ -307,8 +310,13 @@ function fmtPrice(chaos) {
     return `${Math.round(chaos).toLocaleString('en-US')} c`;
 }
 
-const gemsSum = () => gems.reduce((sum, g) => sum + ((g.result && g.result.chaos) || 0), 0);
-const gemsPriced = () => gems.filter((g) => g.result && g.result.chaos);
+// A list entry counts (for pricing and the sums) while its box is ticked. Items carry the flag
+// themselves; gems are read again on every run, so theirs is kept by the gem's state instead.
+const slotOn = (slot) => slot.on !== false;
+const gemKey = (g) => `${g.name}|${g.level}|${g.quality}|${g.corrupted ? 1 : 0}`;
+const gemOn = (g) => !gemsOff.includes(gemKey(g));
+const gemsSum = () => gems.filter(gemOn).reduce((sum, g) => sum + ((g.result && g.result.chaos) || 0), 0);
+const gemsPriced = () => gems.filter((g) => gemOn(g) && g.result && g.result.chaos);
 
 // Old saves have no category on their slots; guess it from the item name and base type.
 function inferCategory(text) {
@@ -318,6 +326,17 @@ function inferCategory(text) {
 }
 const slotCategory = (slot) => slot.category
     || inferCategory(`${slot.label} ${JSON.stringify((slot.query && slot.query.query && slot.query.query.type) || '')}`);
+
+// Removing an entry also marks its slot as skipped, so COLLECT ALL does not bring it back.
+// Opening the slot by hand (COLLECT 1 BY 1) or CLEAR gets it back.
+function removeSlot(slot) {
+    if (running) return;
+    slots = slots.filter((s) => s !== slot);
+    if (!skipped.includes(slot.index)) skipped.push(slot.index);
+    saveState();
+    renderTable();
+    log(`Removed from the list: ${slot.label}`, 'warn');
+}
 
 function renderTable() {
     ui.table.textContent = '';
@@ -333,33 +352,50 @@ function renderTable() {
         return;
     }
     const shown = slots.filter((s) => filter[slotCategory(s)]);
+    const shownOn = shown.filter(slotOn);
     const gemTotal = filter.gems ? gemsSum() : 0;
     const pricedOf = (list) => list.filter((s) => s.result && s.result.median != null);
     const sumOf = (list, key) => list.reduce((sum, s) => sum + (s.result[key] || 0), 0);
-    const totalMedian = sumOf(pricedOf(shown), 'median') + gemTotal;
-    const totalLowest = sumOf(pricedOf(shown), 'lowest') + gemTotal;
+    const totalMedian = sumOf(pricedOf(shownOn), 'median') + gemTotal;
+    const totalLowest = sumOf(pricedOf(shownOn), 'lowest') + gemTotal;
     const shareOf = (value) => (totalMedian ? `${Math.round((value / totalMedian) * 100)}%` : '-');
 
     const cell = (text, extra = '') => el('td', { textContent: text, style: `padding:6px 8px; ${extra}` });
+    const tick = (checked, onChange, title) => {
+        const box = el('input', { type: 'checkbox', checked, title });
+        box.style.cssText = 'width:17px; height:17px; margin:0 8px 0 0; cursor:pointer; flex:none;';
+        box.disabled = running;
+        box.onchange = () => onChange(box.checked);
+        return box;
+    };
     // The item name opens the trade search in a new tab (ninja's own link, rebuilt from the saved query).
-    const nameCell = (slot) => el('td', { style: 'padding:6px 8px 6px 28px;' }, el('a', {
-        textContent: slot.label,
-        href: `${TRADE_LINK_PREFIX}${encodeURIComponent(slot.league)}?q=${encodeURIComponent(JSON.stringify(slot.query))}`,
-        target: '_blank',
-        rel: 'noopener',
-        title: 'Open this search on the trade site',
-        style: 'color:inherit; text-decoration:underline dotted;',
-    }));
+    const nameCell = (slot) => el('td', { style: 'padding:6px 8px 6px 20px;' }, el('div', { style: 'display:flex; align-items:center;' },
+        tick(slotOn(slot), (on) => { slot.on = on; saveState(); renderTable(); }, 'Tick to include this item in PRICE ALL and the sums'),
+        el('a', {
+            textContent: slot.label,
+            href: `${TRADE_LINK_PREFIX}${encodeURIComponent(slot.league)}?q=${encodeURIComponent(JSON.stringify(slot.query))}`,
+            target: '_blank',
+            rel: 'noopener',
+            title: 'Open this search on the trade site',
+            style: 'color:inherit; text-decoration:underline dotted;',
+        })));
+    const removeCell = (slot) => {
+        const x = el('span', { textContent: '✕', title: 'Remove from the list', style: 'cursor:pointer; color:#9ca3af; padding:2px 6px; border-radius:4px;' });
+        x.onmouseenter = () => { x.style.color = '#ef4444'; };
+        x.onmouseleave = () => { x.style.color = '#9ca3af'; };
+        x.onclick = () => removeSlot(slot);
+        return el('td', { style: `padding:6px 4px; text-align:center; ${running ? 'pointer-events:none; opacity:.4;' : ''}` }, x);
+    };
     const table = el('table', { style: 'width:100%; border-collapse:collapse; font-size:15px;' });
     table.append(el('tr', { style: 'color:#9ca3af; text-align:left;' },
-        ...['Item', 'Median', 'Lowest', 'Listings', 'Share'].map((t) => el('th', { textContent: t, style: 'padding:6px 8px;' }))));
+        ...['Item', 'Median', 'Lowest', 'Listings', 'Share', ''].map((t) => el('th', { textContent: t, style: 'padding:6px 8px;' }))));
 
     // A group's header row: click to fold. Returns whether the group is unfolded.
     const groupHeader = (cat, title, median, lowest, count, share) => {
         const open = folds[cat];
         const head = el('tr', { style: 'border-top:1px solid #374151; background:#131722; font-weight:bold; cursor:pointer; user-select:none;' },
             cell(`${open ? '▾' : '▸'} ${title}`), cell(median, 'white-space:nowrap;'), cell(lowest, 'white-space:nowrap;'),
-            cell(count), cell(share));
+            cell(count), cell(share), cell(''));
         head.onclick = () => { folds[cat] = !folds[cat]; renderTable(); };
         table.append(head);
         return open;
@@ -368,20 +404,22 @@ function renderTable() {
     for (const [cat, title] of CATEGORIES) {
         if (!filter[cat]) continue;
         if (cat === 'gems') {
-            if (gems.length) appendGems(groupHeader, cell, shareOf, table);
+            if (gems.length) appendGems(groupHeader, cell, tick, shareOf, table);
             continue;
         }
         const list = shown.filter((s) => slotCategory(s) === cat);
         if (!list.length) continue;
-        const priced = pricedOf(list);
+        const onList = list.filter(slotOn);
+        const priced = pricedOf(onList);
         const median = sumOf(priced, 'median');
         const open = groupHeader(cat, `${title} (${list.length})`,
             priced.length ? fmtPrice(median) : '-', priced.length ? fmtPrice(sumOf(priced, 'lowest')) : '-',
-            `${priced.length}/${list.length}`, priced.length ? shareOf(median) : '-');
+            `${priced.length}/${onList.length}`, priced.length ? shareOf(median) : '-');
         if (!open) continue;
         const sorted = [...list].sort((a, b) => ((b.result && b.result.median) || -1) - ((a.result && a.result.median) || -1));
         for (const slot of sorted) {
             const r = slot.result;
+            const on = slotOn(slot);
             let medianText = '-';
             let lowest = '-';
             let count = '-';
@@ -393,43 +431,55 @@ function renderTable() {
                 medianText = fmtPrice(r.median);
                 lowest = fmtPrice(r.lowest);
                 count = `${r.used}/${r.total}`;
-                share = shareOf(r.median);
+                share = on ? shareOf(r.median) : '-';
             }
-            table.append(el('tr', { style: `color:${color}; border-top:1px solid #1f2937;` },
-                nameCell(slot), cell(medianText, 'white-space:nowrap;'), cell(lowest, 'white-space:nowrap;'), cell(count), cell(share)));
+            table.append(el('tr', { style: `color:${on ? color : '#6b7280'}; opacity:${on ? 1 : 0.6}; border-top:1px solid #1f2937;` },
+                nameCell(slot), cell(medianText, 'white-space:nowrap;'), cell(lowest, 'white-space:nowrap;'), cell(count), cell(share),
+                removeCell(slot)));
         }
     }
-    const pricedShown = pricedOf(shown);
+    const pricedShown = pricedOf(shownOn);
     if (pricedShown.length || (filter.gems && gemsPriced().length)) {
         table.append(el('tr', { style: 'color:#f59e0b; font-weight:bold; border-top:2px solid #374151;' },
-            cell(shown.length ? `Total (${pricedShown.length}/${shown.length} items priced)` : 'Total'),
+            cell(shownOn.length ? `Total (${pricedShown.length}/${shownOn.length} items priced)` : 'Total'),
             cell(fmtPrice(totalMedian), 'white-space:nowrap;'),
             cell(fmtPrice(totalLowest), 'white-space:nowrap;'),
-            cell(''), cell('')));
+            cell(''), cell(''), cell('')));
     }
     ui.table.append(table);
     if (filter.gems && gemsPriced().length) ui.gemNote.style.display = '';
 }
 
 // The gems of the build as one group that unfolds into the single gems.
-function appendGems(groupHeader, cell, shareOf, table) {
+function appendGems(groupHeader, cell, tick, shareOf, table) {
     const total = gemsSum();
     const known = gemsPriced().length;
+    const onCount = gems.filter(gemOn).length;
     const open = groupHeader('gems', `Gems (${gems.length})`, known ? fmtPrice(total) : '-', '-',
-        known ? `${known}/${gems.length}` : '-', known ? shareOf(total) : '-');
+        known ? `${known}/${onCount}` : '-', known ? shareOf(total) : '-');
     if (!open) return;
     const sorted = [...gems].sort((a, b) => ((b.result && b.result.chaos) || -1) - ((a.result && a.result.chaos) || -1));
     for (const gem of sorted) {
         const r = gem.result;
+        const on = gemOn(gem);
         const state = `${gem.level}/${gem.quality}${gem.corrupted ? 'c' : ''}`;
         const name = `${(r && r.name) || gem.name} ${state}`;
         const color = r && r.chaos ? '#cbd5e1' : '#f59e0b';
-        table.append(el('tr', { style: `color:${color}; font-size:14px;` },
-            cell(`${name}${r && r.chaos && !r.exact ? ' ≈' : ''}`, 'padding-left:28px;'),
+        const toggle = (checked) => {
+            const key = gemKey(gem);
+            gemsOff = checked ? gemsOff.filter((k) => k !== key) : [...gemsOff, key];
+            saveState();
+            renderTable();
+        };
+        table.append(el('tr', { style: `color:${on ? color : '#6b7280'}; opacity:${on ? 1 : 0.6}; font-size:14px;` },
+            el('td', { style: 'padding:6px 8px 6px 28px;' }, el('div', { style: 'display:flex; align-items:center;' },
+                tick(on, toggle, 'Tick to include this gem in the sums (applies to every copy of it)'),
+                `${name}${r && r.chaos && !r.exact ? ' ≈' : ''}`)),
             cell(r && r.chaos ? fmtPrice(r.chaos) : 'no price', 'white-space:nowrap;'),
             cell('-'),
             cell(r && r.chaos ? String(r.count) : '-'),
-            cell(r && r.chaos ? shareOf(r.chaos) : '-')));
+            cell(r && r.chaos && on ? shareOf(r.chaos) : '-'),
+            cell('')));
     }
 }
 
@@ -1150,14 +1200,16 @@ async function priceGems(league) {
     for (const gem of gems) gem.result = matchGem(gem, byName.get(gem.name) || []);
     saveState();
     renderTable();
-    log(`Gems priced: ${gemsPriced().length} of ${gems.length} found on poe.ninja, ${fmtPrice(gemsSum())} in total.`);
+    log(`Gems priced: ${gems.filter((g) => g.result && g.result.chaos).length} of ${gems.length} found on poe.ninja, ${fmtPrice(gemsSum())} in total.`);
 }
 
 async function runAll() {
     if (running || collecting) return;
-    const items = slots.filter((s) => filter[slotCategory(s)]);
+    // ticked categories and ticked entries only, category by category in the order of the panel
+    const items = slots.filter((s) => filter[slotCategory(s)] && slotOn(s))
+        .sort((a, b) => ((COLLECT_ORDER[slotCategory(a)] ?? 0) - (COLLECT_ORDER[slotCategory(b)] ?? 0)) || a.index - b.index);
     if (!items.length && !filter.gems) {
-        log(slots.length ? 'Nothing to price: no ticked category has collected items.' : 'Nothing to price. Collect queries first.', 'warn');
+        log(slots.length ? 'Nothing to price: no ticked item in the list.' : 'Nothing to price. Collect queries first.', 'warn');
         return;
     }
     const league = (await pageLeague()) || (slots[0] && slots[0].league);
