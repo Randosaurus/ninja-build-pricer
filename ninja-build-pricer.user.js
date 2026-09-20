@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.5.0
+// @version      0.6.0
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -26,7 +26,7 @@ const MAX_WAIT_S = 180;        // longest single wait before a request
 
 // ── state ───────────────────────────────────────────────────────────
 let slots = [];                // [{ index, label, league, query, result }]
-let gems = [];                 // [{ slot, item, league, type, level, quality, corrupted, result }] read from the item windows
+let gems = [];                 // [{ name, level, quality, corrupted, result }] read from the page's Skills list
 let gemsOpen = false;          // whether the gem list in the table is unfolded (not saved)
 let rates = {};                // currency code -> value in chaos, from poe.ninja's economy
 let ratesAt = 0;               // when `rates` were fetched (ms)
@@ -112,7 +112,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); resize:both; overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.5.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.6.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:10px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
@@ -287,9 +287,9 @@ function appendGemRows(table, cell, shareOf) {
     for (const gem of sorted) {
         const r = gem.result;
         const state = `${gem.level}/${gem.quality}${gem.corrupted ? 'c' : ''}`;
-        const name = `${(r && r.name) || typeName(gem.type)} ${state}`;
+        const name = `${(r && r.name) || gem.name} ${state}`;
         const color = r && r.chaos ? '#cbd5e1' : '#f59e0b';
-        table.append(el('tr', { style: `color:${color}; font-size:14px;`, title: `in ${gem.item}` },
+        table.append(el('tr', { style: `color:${color}; font-size:14px;` },
             cell(`${name}${r && r.chaos && !r.exact ? ' ≈' : ''}`, 'padding-left:28px;'),
             cell(r && r.chaos ? fmtPrice(r.chaos) : 'no price', 'white-space:nowrap;'),
             cell('-'),
@@ -381,41 +381,6 @@ function hideHref(link) {
     hrefWatchers.set(link, watcher);
 }
 
-const typeName = (type) => (typeof type === 'string' ? type : type.option);
-const typeKey = (type) => (typeof type === 'string' ? type : `${type.option}|${type.discriminator}`);
-
-// The gems socketed in an item have an icon-only trade link in its window. Its query says
-// which gem it is: the type (a name, or a name plus an alternate-quality marker), level,
-// quality and whether it is corrupted. Read on every tick until the window stops changing.
-function harvestGems(dialog, link, label) {
-    const found = [];
-    for (const other of dialog.querySelectorAll(TRADE_LINK)) {
-        if (other === link) continue;
-        try {
-            const { url, query } = parseLink(other);
-            const filters = (query.query.filters && query.query.filters.misc_filters && query.query.filters.misc_filters.filters) || {};
-            found.push({
-                slot: collectIndex,
-                item: label,
-                league: decodeURIComponent(url.pathname.slice('/trade/search/'.length)).split('/')[0],
-                type: query.query.type,
-                level: (filters.gem_level && filters.gem_level.min) || 0,
-                quality: (filters.quality && filters.quality.min) || 0,
-                corrupted: !!filters.corrupted && String(filters.corrupted.option) === 'true',
-                result: null,
-            });
-        } catch (e) {
-            // not a gem link, ignore
-        }
-    }
-    const signature = JSON.stringify(found.map((g) => [g.type, g.level, g.quality, g.corrupted]));
-    if (dialog.dataset.nbpGems === signature) return;
-    dialog.dataset.nbpGems = signature;
-    gems = gems.filter((g) => g.slot !== collectIndex).concat(found);
-    saveState();
-    renderTable();
-}
-
 const ADD_LABEL = 'Add to list ';
 const LINK_FONT_SIZE = '14px';
 
@@ -486,7 +451,6 @@ function ensureOverlayBar() {
             return;
         }
     }
-    harvestGems(dialog, link, modalLabel(link, collectIndex));
     relabelLink(link);
     if (existing && link.parentElement.contains(existing)) return;
     if (existing) existing.remove();
@@ -793,9 +757,71 @@ async function priceSlot(slot) {
     return { ...cheapestMedian(entries.map(listingChaos)), total: found.total || ids.length };
 }
 
-// One call returns every gem poe.ninja tracks. Rows use the same type/level/quality/corrupted
-// facts as the item window's gem links, so a gem is matched exactly when ninja has that state,
-// and otherwise by the closest state (level counts most, then quality; corrupted only as a last resort).
+// Every gem of the build is listed in the "Skills" section of the page: name (also the
+// alternate-quality name, e.g. "Scorching Ray of Immolation"), level and quality. Gems that
+// an item only grants through a mod are marked "(item provided)" and have no icon; they
+// are not real gems and are left out. Whether a gem is corrupted is not in that list, only
+// in its hover tooltip, so every row is hovered once (simulated) and the tooltip read.
+const GEM_LEVEL = /^\d+( \/ \d+)?$/;
+
+function gemRows() {
+    return [...document.querySelectorAll('span')]
+        .filter((s) => s.children.length === 0 && GEM_LEVEL.test(s.textContent.trim()))
+        .map((s) => s.parentElement && s.parentElement.parentElement)
+        .filter((row) => row && row.children.length === 3 && row.querySelector('img')
+            && !/item provided/i.test(row.textContent) && !row.closest('#nbp-panel, [role="dialog"]'));
+}
+
+const fireMouse = (node, types) => types.forEach((type) => node.dispatchEvent(
+    new MouseEvent(type, { bubbles: true, cancelable: true, view: window })));
+
+// null when no tooltip showed up
+async function gemTooltipCorrupted(row, name) {
+    fireMouse(row, ['pointerover', 'mouseover', 'mouseenter', 'pointerenter', 'mousemove']);
+    let corrupted = null;
+    for (let i = 0; i < 10 && corrupted === null; i++) {
+        await sleep(80);
+        const tip = [...document.querySelectorAll('div')]
+            .filter((d) => d !== row && !row.contains(d) && !d.contains(row) && d.children.length < 40
+                && d.textContent.length < 900 && /Level:\s*\d+/.test(d.textContent) && d.textContent.includes(name))
+            .sort((a, b) => a.textContent.length - b.textContent.length)[0];
+        if (tip) corrupted = tip.innerText.split('\n').some((line) => line.trim() === 'Corrupted');
+    }
+    fireMouse(row, ['mouseout', 'mouseleave', 'pointerout', 'pointerleave']);
+    await sleep(60);
+    return corrupted;
+}
+
+async function readGems() {
+    const rows = gemRows();
+    if (!rows.length) {
+        log('No gems found in the Skills list of this page.', 'warn');
+        return;
+    }
+    log(`Reading ${rows.length} gems from the Skills list...`);
+    const found = [];
+    let guessed = 0;
+    for (const row of rows) {
+        if (stopRequested) return;
+        const name = row.children[1].textContent.trim();
+        const [level, quality = 0] = row.children[2].textContent.trim().split('/').map(Number);
+        let corrupted = await gemTooltipCorrupted(row, name);
+        if (corrupted === null) {
+            // No tooltip: only gems above the normal maximum are certainly corrupted.
+            corrupted = level > 20 || quality > 20;
+            guessed++;
+        }
+        found.push({ name, level, quality, corrupted, result: null });
+    }
+    gems = found;
+    saveState();
+    renderTable();
+    if (guessed) log(`${guessed} gems showed no tooltip, their corrupted state is a guess.`, 'warn');
+}
+
+// One call returns every gem poe.ninja tracks. A gem is matched exactly when ninja has a row
+// with that name, level, quality and corrupted flag; otherwise the closest state is used
+// (level counts most, then quality; corrupted only as a last resort).
 function matchGem(gem, rows) {
     let best = null;
     let bestScore = Infinity;
@@ -823,14 +849,13 @@ async function priceGems(league) {
         log(`Could not load gem prices: ${e.message}`, 'error');
         return;
     }
-    const byType = new Map();
+    const byName = new Map();
     for (const row of lines) {
         if (!(row.chaosValue > 0)) continue;
-        const key = typeKey((row.tradeFilter && row.tradeFilter.query && row.tradeFilter.query.type) || row.name);
-        if (!byType.has(key)) byType.set(key, []);
-        byType.get(key).push(row);
+        if (!byName.has(row.name)) byName.set(row.name, []);
+        byName.get(row.name).push(row);
     }
-    for (const gem of gems) gem.result = matchGem(gem, byType.get(typeKey(gem.type)) || []);
+    for (const gem of gems) gem.result = matchGem(gem, byName.get(gem.name) || []);
     saveState();
     renderTable();
     log(`Gems priced: ${gemsPriced().length} of ${gems.length} found on poe.ninja, ${fmtPrice(gemsSum())} in total.`);
@@ -838,16 +863,17 @@ async function priceGems(league) {
 
 async function runAll() {
     if (running || collecting) return;
-    if (!slots.length && !gems.length) { log('Nothing to price. Collect queries first.', 'warn'); return; }
-    const league = (slots[0] || gems[0]).league;
+    if (!slots.length) { log('Nothing to price. Collect queries first.', 'warn'); return; }
+    const league = slots[0].league;
     if (!(await refreshRates(league))) return;
     running = true;
     stopRequested = false;
     setStatus('RUNNING', '#3b82f6', '#fff');
     syncButtons();
     renderTable();
-    log(`Pricing ${slots.length} items (about ${slots.length * 2} requests) and ${gems.length} gems.`);
+    log(`Pricing ${slots.length} items (about ${slots.length * 2} requests) and the gems.`);
     try {
+        await readGems();
         await priceGems(league);
         for (const slot of slots) {
             if (stopRequested) break;
