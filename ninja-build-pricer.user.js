@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.1.7
+// @version      1.1.8
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -169,7 +169,7 @@ function buildUi() {
     ui.collect = el('button', { textContent: 'COLLECT 1 BY 1', style: `${BTN} background:#10b981; flex:1;` });
     ui.collectAll = el('button', { textContent: 'COLLECT ALL', style: `${BTN} background:#0d9488; flex:1;` });
     ui.skip = el('button', { textContent: 'SKIP', style: `${BTN} background:#6b7280; flex:1; display:none;` });
-    ui.run = el('button', { textContent: 'PRICE ALL', style: `${BTN} background:#3b82f6; flex:1;` });
+    ui.run = el('button', { textContent: 'GET PRICES', style: `${BTN} background:#3b82f6; flex:1;` });
     ui.stop = el('button', { textContent: 'STOP', style: `${BTN} background:#ef4444; flex:1; display:none;` });
     ui.clear = el('button', { textContent: 'CLEAR', style: `${BTN} background:#374151;` });
 
@@ -211,7 +211,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.1.7', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.1.8', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -445,7 +445,7 @@ function renderTable() {
         const gemsOnly = filter.gems && !filter.gear && !filter.tree && !filter.flasks;
         ui.table.append(el('div', {
             textContent: gemsOnly
-                ? 'Only Gems is ticked. Press PRICE ALL to list their prices.'
+                ? 'Only Gems is ticked. Press GET PRICES to list their prices.'
                 : 'No queries yet.\nCOLLECT 1 BY 1: pick the mods per item and click "Add to list".\nCOLLECT ALL: take the default mods for every item.',
             style: 'padding:12px; color:#6b7280; white-space:pre-line;',
         }));
@@ -935,7 +935,7 @@ function restorableSlots() {
 
 function startCollect(mode = 'manual') {
     if (!filter.gear && !filter.tree && !filter.flasks) {
-        log(filter.gems ? 'Gems need no collecting. Press PRICE ALL.' : 'Tick at least one category first.', 'warn');
+        log(filter.gems ? 'Gems need no collecting. Press GET PRICES.' : 'Tick at least one category first.', 'warn');
         return;
     }
     const total = slotButtons().length;
@@ -1014,7 +1014,7 @@ function finishCollect(silent = false) {
     ensureOverlayBar();
     setStatus('IDLE');
     syncButtons();
-    if (!silent) log(`Collected ${slots.length} queries. Press PRICE ALL to run them.`);
+    if (!silent) log(`Collected ${slots.length} queries. Press GET PRICES to run them.`);
 }
 
 // ── the league of the page ──────────────────────────────────────────
