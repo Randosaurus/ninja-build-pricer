@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.10.1
+// @version      0.11.0
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -100,9 +100,10 @@ const ui = {};
 function buildUi() {
     ui.toggle = el('button', {
         textContent: '💰 Build Pricer',
+        title: 'Click to open or close, drag to move',
         style: 'position:fixed; top:45px; right:10px; z-index:999999; background:#181a24; color:#f59e0b; ' +
                'border:1px solid #374151; padding:8px 14px; border-radius:6px; font:bold 16px sans-serif; ' +
-               'cursor:pointer; box-shadow:0 4px 12px rgba(0,0,0,.5);',
+               'cursor:pointer; box-shadow:0 4px 12px rgba(0,0,0,.5); touch-action:none;',
     });
     ui.status = el('span', {
         textContent: 'IDLE',
@@ -153,7 +154,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.10.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.11.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -170,11 +171,15 @@ function buildUi() {
     });
     ui.panel.append(ui.grip);
     document.body.append(ui.toggle, ui.panel);
+    toggleSpot = placeToggle(readJson('nbp:togglePos') || TOGGLE_DEFAULT);
+    window.addEventListener('resize', () => { toggleSpot = placeToggle(toggleSpot); });
+    ui.toggle.onpointerdown = startToggleDrag;
     restorePanelSize();
     ui.grip.onpointerdown = startResize;
     ui.splitter.onpointerdown = startLogResize;
     restoreLogHeight();
     ui.toggle.onclick = () => {
+        if (toggleDragged) return; // the click that ends a drag is not a click
         ui.panel.style.display = ui.panel.style.display === 'none' ? 'flex' : 'none';
     };
     ui.collect.onclick = () => (collecting ? finishCollect() : startCollect('manual'));
@@ -206,6 +211,43 @@ function restorePanelSize() {
     if (!size) return;
     ui.panel.style.width = `${clamp(size.width, PANEL_MIN.width, window.innerWidth - 20)}px`;
     ui.panel.style.height = `${clamp(size.height, PANEL_MIN.height, window.innerHeight - 100)}px`;
+}
+
+// The open button can be dragged anywhere and remembers its spot, as distances from the window's
+// top and right edge. It is kept inside the window, also when the window gets smaller.
+const TOGGLE_DEFAULT = { right: 10, top: 45 };
+let toggleSpot = { ...TOGGLE_DEFAULT };
+let toggleDragged = false;
+
+function placeToggle(spot) {
+    const right = clamp(spot.right, 0, Math.max(0, window.innerWidth - ui.toggle.offsetWidth));
+    const top = clamp(spot.top, 0, Math.max(0, window.innerHeight - ui.toggle.offsetHeight));
+    ui.toggle.style.right = `${right}px`;
+    ui.toggle.style.top = `${top}px`;
+    return { right, top };
+}
+
+function startToggleDrag(event) {
+    const start = { x: event.clientX, y: event.clientY, spot: { ...toggleSpot } };
+    let moved = false;
+    ui.toggle.setPointerCapture(event.pointerId);
+    const move = (e) => {
+        const dx = e.clientX - start.x;
+        const dy = e.clientY - start.y;
+        if (!moved && Math.hypot(dx, dy) < 5) return; // a small wobble is still a click
+        moved = true;
+        toggleSpot = placeToggle({ right: start.spot.right - dx, top: start.spot.top + dy });
+    };
+    const stop = () => {
+        ui.toggle.removeEventListener('pointermove', move);
+        ui.toggle.removeEventListener('pointerup', stop);
+        if (!moved) return;
+        GM_setValue('nbp:togglePos', JSON.stringify(toggleSpot));
+        toggleDragged = true;
+        setTimeout(() => { toggleDragged = false; }, 50);
+    };
+    ui.toggle.addEventListener('pointermove', move);
+    ui.toggle.addEventListener('pointerup', stop);
 }
 
 const LOG_MIN = 60;
