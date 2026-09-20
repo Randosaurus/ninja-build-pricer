@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.7.0
+// @version      0.7.1
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -134,7 +134,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.7.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.7.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:10px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
@@ -394,9 +394,18 @@ const slotButtons = () => [...document.querySelectorAll('button[title="Search on
 // A slot is done once its query is saved or the user skipped it.
 const isHandled = (index) => skipped.includes(index) || slots.some((s) => s.index === index);
 
-// Jewels have their own sections on the page ("Base Jewels", "Cluster Jewels", ...), so their slots are
-// known to be Tree before a window is opened. Gear and flasks share the equipment section; they are told
-// apart by the item's base type once its window is open (see categoryOfDialog).
+// The equipment is a CSS grid whose cells have names (grid-area: Belt, Boots, BodyArmour, Ring, Ring2,
+// Helm, Amulet, Weapon, Offhand, ...); the five flasks share one cell called Flasks. So the category of
+// an equipment slot is known before its window is opened. Jewels have their own sections on the page
+// ("Base Jewels", "Cluster Jewels", ...). Only a slot without such a hint needs its window opened, and is
+// then told apart by the item's base type (see categoryOfDialog).
+function slotArea(button) {
+    for (let node = button.parentElement; node && node !== document.body; node = node.parentElement) {
+        const area = node.style && node.style.gridArea;
+        if (area && area !== 'auto') return area.split('/')[0].trim();
+    }
+    return '';
+}
 function sectionHeading(button) {
     let node = button;
     for (let i = 0; i < 14 && node.parentElement; i++) {
@@ -406,7 +415,13 @@ function sectionHeading(button) {
     }
     return '';
 }
-const preCategory = (button) => (button && /jewel/i.test(sectionHeading(button)) ? 'tree' : null);
+function preCategory(button) {
+    if (!button) return null;
+    if (/jewel/i.test(sectionHeading(button))) return 'tree';
+    const area = slotArea(button);
+    if (/^flasks?$/i.test(area)) return 'flasks';
+    return area ? 'gear' : null;
+}
 
 function categoryOfDialog(dialog, link) {
     const heading = dialog.querySelector('h1, h2, h3, h4');
@@ -421,6 +436,7 @@ function categoryOfDialog(dialog, link) {
 
 // A slot of an unticked category is neither opened nor counted as skipped: ticking the box later collects it.
 const isFilteredOut = (index, button) => {
+    if (button && /trinket/i.test(slotArea(button))) return true; // never collected
     const cat = cats[index] || preCategory(button);
     return !!cat && !filter[cat];
 };
