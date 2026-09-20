@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.6.1
+// @version      0.6.2
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -109,10 +109,10 @@ function buildUi() {
         id: 'nbp-panel',
         style: 'position:fixed; top:90px; right:10px; z-index:999999; width:600px; height:680px; min-width:420px; ' +
                'background:#0f1015; border:1px solid #2a2e3d; border-radius:8px; color:#e1e7ec; font:16px sans-serif; ' +
-               'box-shadow:0 10px 30px rgba(0,0,0,.8); resize:both; overflow:hidden; display:none; flex-direction:column;',
+               'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.6.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.6.2', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:10px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
@@ -120,7 +120,15 @@ function buildUi() {
             ui.table,
             ui.log));
 
+    ui.grip = el('div', {
+        title: 'Drag to resize (the panel grows to the left)',
+        style: 'position:absolute; left:0; bottom:0; width:22px; height:22px; cursor:nesw-resize; z-index:2; ' +
+               'background:linear-gradient(45deg, #6b7280 50%, transparent 50%);',
+    });
+    ui.panel.append(ui.grip);
     document.body.append(ui.toggle, ui.panel);
+    restorePanelSize();
+    ui.grip.onpointerdown = startResize;
     ui.toggle.onclick = () => {
         ui.panel.style.display = ui.panel.style.display === 'none' ? 'flex' : 'none';
     };
@@ -138,6 +146,35 @@ function buildUi() {
         renderTable();
         log('Cleared saved queries for this build.', 'warn');
     };
+}
+
+// The panel sits at the right edge of the screen, so it is resized from its bottom left corner:
+// dragging left makes it wider, dragging down makes it taller.
+const PANEL_MIN = { width: 420, height: 300 };
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+function restorePanelSize() {
+    const size = readJson('nbp:size');
+    if (!size) return;
+    ui.panel.style.width = `${clamp(size.width, PANEL_MIN.width, window.innerWidth - 20)}px`;
+    ui.panel.style.height = `${clamp(size.height, PANEL_MIN.height, window.innerHeight - 100)}px`;
+}
+
+function startResize(event) {
+    event.preventDefault();
+    ui.grip.setPointerCapture(event.pointerId);
+    const start = { x: event.clientX, y: event.clientY, width: ui.panel.offsetWidth, height: ui.panel.offsetHeight };
+    const move = (e) => {
+        ui.panel.style.width = `${clamp(start.width + start.x - e.clientX, PANEL_MIN.width, window.innerWidth - 20)}px`;
+        ui.panel.style.height = `${clamp(start.height + e.clientY - start.y, PANEL_MIN.height, window.innerHeight - 100)}px`;
+    };
+    const stop = () => {
+        ui.grip.removeEventListener('pointermove', move);
+        ui.grip.removeEventListener('pointerup', stop);
+        GM_setValue('nbp:size', JSON.stringify({ width: ui.panel.offsetWidth, height: ui.panel.offsetHeight }));
+    };
+    ui.grip.addEventListener('pointermove', move);
+    ui.grip.addEventListener('pointerup', stop);
 }
 
 function renderRateLine() {
@@ -240,7 +277,7 @@ function renderTable() {
         let share = '-';
         let color = '#e1e7ec';
         if (r && r.error) { median = r.error; color = '#ef4444'; }
-        else if (r && r.median == null) { median = 'too narrow'; count = '0'; color = '#f59e0b'; }
+        else if (r && r.median == null) { median = 'no results'; count = '0'; color = '#f59e0b'; }
         else if (r) {
             median = fmtPrice(r.median);
             lowest = fmtPrice(r.lowest);
@@ -884,7 +921,7 @@ async function runAll() {
                 slot.result = await priceSlot(slot);
                 slot.result.at = Date.now();
                 const r = slot.result;
-                log(`${slot.label}: ${r.error || (r.median == null ? 'no listings, query too narrow' : `${fmtPrice(r.median)} (lowest ${fmtPrice(r.lowest)})`)}`,
+                log(`${slot.label}: ${r.error || (r.median == null ? 'no results' : `${fmtPrice(r.median)} (lowest ${fmtPrice(r.lowest)})`)}`,
                     r.error ? 'error' : 'info');
             } catch (e) {
                 if (e.message === 'stopped') break;
