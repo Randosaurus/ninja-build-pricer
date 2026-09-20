@@ -23,7 +23,7 @@ The list shows the median price, the lowest price and the share of the total for
 * **Checkbox** on an entry: include it in GET PRICES and in the total.
 * **✕** removes an entry.
 * The item name opens its search on the trade site.
-* Skipped or removed items can be added again: start COLLECT 1 BY 1 and click the item, or use COLLECT ALL, which asks whether to add them.
+* Skipped or removed items can be added again: COLLECT 1 BY 1 goes through them again, COLLECT ALL asks whether to add them.
 * **CLEAR** empties the list of the current build.
 
 ## Prices
