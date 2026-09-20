@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.1.11
+// @version      1.1.12
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -211,7 +211,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.1.11', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.1.12', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -958,7 +958,8 @@ function startCollect(mode = 'manual') {
         if (back.length && (!ask || confirm(`${back.length} slot${many ? 's were' : ' was'} skipped or removed. Add ${many ? 'them' : 'it'} with the default mods too?`))) {
             revisit = new Set(back);
         } else {
-            log('All slots of the ticked categories added. Tick another category or press CLEAR to start over.', 'warn');
+            // Nothing to add at all: say so. A "no" to the question needs no message.
+            if (!back.length) log('All slots of the ticked categories added. Tick another category or press CLEAR to start over.', 'warn');
             return;
         }
     }
