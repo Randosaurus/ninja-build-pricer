@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.3.2
+// @version      0.4.0
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -29,8 +29,9 @@ let rates = {};                // currency code -> value in chaos, from poe.ninj
 let ratesAt = 0;               // when `rates` were fetched (ms)
 let collecting = false;
 let collectIndex = -1;         // slot button whose item window is being worked on
-let resumeIndex = 0;           // where the next COLLECT continues; only CLEAR resets it
+let skipped = [];              // slot indices the user skipped; with the saved queries they count as done
 let awaitingDialog = false;    // true from clicking a slot button until its item window is marked
+let awaitingSince = 0;         // when the slot button was clicked (ms)
 let running = false;
 let stopRequested = false;
 
@@ -48,7 +49,13 @@ function readJson(key) {
 function loadState() {
     const saved = readJson(storeKey());
     slots = saved && Array.isArray(saved.slots) ? saved.slots : [];
-    resumeIndex = (saved && saved.resumeIndex) || 0;
+    skipped = saved && Array.isArray(saved.skipped) ? saved.skipped : [];
+    if (saved && saved.skipped === undefined && saved.resumeIndex) {
+        // Older saves only knew a resume position: what lies before it without a query was skipped.
+        for (let i = 0; i < saved.resumeIndex; i++) {
+            if (!slots.some((s) => s.index === i)) skipped.push(i);
+        }
+    }
     // Only for displaying old results; refreshRates() renews them when they are stale.
     const savedRates = slots.length && readJson(ratesKey(slots[0].league));
     rates = savedRates ? savedRates.rates : {};
@@ -56,7 +63,7 @@ function loadState() {
 }
 
 function saveState() {
-    GM_setValue(storeKey(), JSON.stringify({ savedAt: Date.now(), resumeIndex, slots }));
+    GM_setValue(storeKey(), JSON.stringify({ savedAt: Date.now(), skipped, slots }));
 }
 
 // ── UI ──────────────────────────────────────────────────────────────
@@ -101,7 +108,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); resize:both; overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.3.2', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.4.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:10px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
@@ -121,7 +128,7 @@ function buildUi() {
         if (running) return;
         if (collecting) finishCollect(true);
         slots = [];
-        resumeIndex = 0;
+        skipped = [];
         saveState();
         renderTable();
         log('Cleared saved queries for this build.', 'warn');
@@ -235,14 +242,24 @@ function renderTable() {
 }
 
 // ── collecting: intercept ninja's "Search on Trade" links ───────────
-const TRADE_LINK = `a[href^="${TRADE_LINK_PREFIX}"]`;
+// An item's link is ninja's own <a href=".../trade/search/...">, or, while collecting, the
+// same element with its href moved to data-nbp-href (see hideHref).
+const TRADE_LINK = `a[href^="${TRADE_LINK_PREFIX}"], a[data-nbp-href]`;
+const AWAIT_DIALOG_MS = 5000;  // how long a clicked slot button may take to show its window
+const TRINKET_BASE = /thief.s trinket/i; // the only base type of the Trinket item class
+
+const hrefOf = (link) => link.getAttribute('href') || link.dataset.nbpHref || '';
 
 const slotButtons = () => [...document.querySelectorAll('button[title="Search on Trade"]')]
     .filter((b) => !b.closest('[role="dialog"]'));
 
-// The window this script opened for the current slot. It carries a marker, so other
-// windows (a gem's, the consent dialog) are never mistaken for it. Before the marker
-// is set, or when collecting is over, the first window with a trade link is used.
+// A slot is done once its query is saved or the user skipped it.
+const isHandled = (index) => skipped.includes(index) || slots.some((s) => s.index === index);
+const nextUnhandled = () => slotButtons().findIndex((_, index) => !isHandled(index));
+
+// The window opened for the current slot. It carries a marker, so other windows
+// (a gem's, the consent dialog) are never mistaken for it. Before the marker is set,
+// or when collecting is over, the first window with a trade link is used.
 const itemDialog = () => {
     const marked = document.querySelector('[role="dialog"][data-nbp-slot]');
     if (marked) return marked;
@@ -271,6 +288,42 @@ function itemLink(dialog) {
     return links.find((l) => l.textContent.trim()) || links[0] || null;
 }
 
+function parseLink(link) {
+    const url = new URL(hrefOf(link));
+    return { url, query: JSON.parse(url.searchParams.get('q')) };
+}
+
+function isTrinket(dialog, link) {
+    const heading = dialog.querySelector('h1, h2, h3, h4');
+    if (TRINKET_BASE.test((heading && heading.textContent) || '')) return true;
+    try {
+        return TRINKET_BASE.test(JSON.stringify(parseLink(link).query.query.type || ''));
+    } catch (e) {
+        return false;
+    }
+}
+
+// Ninja sets the href again whenever the picked mods change, so a watcher takes it off
+// again straight away. Without an href the browser shows no link address on hover.
+const hrefWatchers = new WeakMap();
+
+function stripHref(link) {
+    const href = link.getAttribute('href');
+    if (href) {
+        link.dataset.nbpHref = href;
+        link.removeAttribute('href');
+    }
+}
+
+function hideHref(link) {
+    stripHref(link);
+    link.style.cursor = 'pointer';
+    if (hrefWatchers.has(link)) return;
+    const watcher = new MutationObserver(() => stripHref(link));
+    watcher.observe(link, { attributes: true, attributeFilter: ['href'] });
+    hrefWatchers.set(link, watcher);
+}
+
 const ADD_LABEL = 'Add to list ';
 const LINK_FONT_SIZE = '14px';
 
@@ -281,44 +334,66 @@ function relabelLink(link) {
         text.nodeValue = ADD_LABEL;
     }
     link.style.fontSize = LINK_FONT_SIZE;
-    // It only adds to our list now, so drop the "opens a link" look: no arrow, no hover underline.
+    // It only adds to our list now, so drop the "opens a link" look: no arrow, no underline, no address.
     const arrow = link.querySelector('svg');
     if (arrow) arrow.style.display = 'none';
     link.style.setProperty('text-decoration', 'none', 'important');
+    hideHref(link);
 }
 
 function restoreLinks() {
-    for (const link of document.querySelectorAll('a[data-nbp-orig]')) {
+    for (const link of document.querySelectorAll('a[data-nbp-orig], a[data-nbp-href]')) {
+        const watcher = hrefWatchers.get(link);
+        if (watcher) {
+            watcher.disconnect();
+            hrefWatchers.delete(link);
+        }
+        if (link.dataset.nbpHref && !link.hasAttribute('href')) link.setAttribute('href', link.dataset.nbpHref);
+        delete link.dataset.nbpHref;
         const text = link.firstChild;
-        if (text && text.nodeType === Node.TEXT_NODE) text.nodeValue = link.dataset.nbpOrig;
+        if (link.dataset.nbpOrig !== undefined && text && text.nodeType === Node.TEXT_NODE) text.nodeValue = link.dataset.nbpOrig;
+        delete link.dataset.nbpOrig;
         link.style.fontSize = '';
+        link.style.cursor = '';
         link.style.removeProperty('text-decoration');
         const arrow = link.querySelector('svg');
         if (arrow) arrow.style.display = '';
-        delete link.dataset.nbpOrig;
     }
 }
 
 // Runs every 300 ms while the page is open. While collecting it
 //  - marks the window that opened for the current slot,
-//  - renames ninja's "Search on Trade" pill to "Add to list", and
+//  - skips the slot when the item is a trinket,
+//  - renames ninja's "Search on Trade" pill to "Add to list" (no arrow, no address), and
 //  - puts Skip / Finish next to it, built with ninja's own button style (same look and hover).
 // They live inside the item window: a click outside it would only close the window.
 function ensureOverlayBar() {
     if (!collecting) restoreLinks();
     const existing = document.getElementById('nbp-overlay-bar');
     if (collecting && awaitingDialog) {
-        const fresh = [...document.querySelectorAll(TRADE_LINK)]
-            .map((link) => link.closest('[role="dialog"]'))
-            .find((dialog) => dialog && !dialog.hasAttribute('data-nbp-slot'));
-        if (fresh) {
-            fresh.setAttribute('data-nbp-slot', String(collectIndex));
+        if (Date.now() - awaitingSince > AWAIT_DIALOG_MS) {
             awaitingDialog = false;
+        } else {
+            const fresh = [...document.querySelectorAll(TRADE_LINK)]
+                .map((link) => link.closest('[role="dialog"]'))
+                .find((dialog) => dialog && !dialog.hasAttribute('data-nbp-slot'));
+            if (fresh) {
+                fresh.setAttribute('data-nbp-slot', String(collectIndex));
+                awaitingDialog = false;
+            }
         }
     }
     const dialog = collecting ? document.querySelector('[role="dialog"][data-nbp-slot]') : null;
     const link = dialog && itemLink(dialog);
     if (!link) { if (existing) existing.remove(); return; }
+    if (!dialog.dataset.nbpChecked) {
+        dialog.dataset.nbpChecked = '1';
+        if (isTrinket(dialog, link)) {
+            log('Skipped a trinket.', 'warn');
+            skipSlot();
+            return;
+        }
+    }
     relabelLink(link);
     if (existing && link.parentElement.contains(existing)) return;
     if (existing) existing.remove();
@@ -335,6 +410,20 @@ function ensureOverlayBar() {
         pill('Skip', skipSlot), pill('Finish', () => finishCollect())));
 }
 
+// The user opens an item window by hand while collecting: treat it like one the script
+// opened, so it gets the same "Add to list" / Skip / Finish treatment. Programmatic clicks
+// from nextSlot() are not trusted events and are ignored here.
+function onSlotButtonClick(event) {
+    if (!collecting || !event.isTrusted) return;
+    const button = event.target.closest && event.target.closest('button[title="Search on Trade"]');
+    if (!button || button.closest('[role="dialog"], #nbp-panel')) return;
+    const index = slotButtons().indexOf(button);
+    if (index < 0) return;
+    collectIndex = index;
+    awaitingDialog = true;
+    awaitingSince = Date.now();
+}
+
 function onLinkClick(event) {
     if (!collecting) return;
     const link = event.target.closest && event.target.closest(TRADE_LINK);
@@ -349,8 +438,7 @@ function onLinkClick(event) {
     let url;
     let query;
     try {
-        url = new URL(link.href);
-        query = JSON.parse(url.searchParams.get('q'));
+        ({ url, query } = parseLink(link));
     } catch (e) {
         log(`Could not read the query from the link: ${e.message}`, 'error');
         return;
@@ -360,7 +448,7 @@ function onLinkClick(event) {
     slots = slots.filter((s) => s.index !== collectIndex);
     slots.push({ index: collectIndex, label, league, query, result: null });
     slots.sort((a, b) => a.index - b.index);
-    resumeIndex = collectIndex + 1;
+    skipped = skipped.filter((i) => i !== collectIndex);
     saveState();
     renderTable();
     log(`Saved query ${slots.length}: ${label}`);
@@ -375,42 +463,40 @@ function startCollect() {
         log('No item slots found on this page.', 'error');
         return;
     }
-    if (resumeIndex >= total) {
+    if (nextUnhandled() < 0) {
         log('All slots are done. Press CLEAR to start over.', 'warn');
         return;
     }
+    const done = slots.length + skipped.length;
     collecting = true;
-    collectIndex = resumeIndex - 1;
+    collectIndex = -1;
     setStatus('COLLECTING', '#10b981', '#fff');
     syncButtons();
     renderTable();
-    log(resumeIndex
-        ? `Continuing at slot ${resumeIndex + 1} of ${total}.`
-        : 'Collecting: pick the mods, then click "Trade" in the item window (or Skip).');
+    log(done
+        ? `Continuing with the open slots (${done} of ${total} done).`
+        : 'Collecting: pick the mods, then click "Add to list" in the item window (or Skip).');
     nextSlot();
 }
 
 function skipSlot() {
     if (!collecting) return;
-    resumeIndex = collectIndex + 1;
+    if (!skipped.includes(collectIndex)) skipped.push(collectIndex);
     saveState();
     closeModal();
     setTimeout(nextSlot, 300);
 }
 
+// Always continues with the lowest slot that is not done yet, so slots the user
+// already handled by hand are never opened a second time.
 function nextSlot() {
     if (!collecting) return;
-    collectIndex++;
-    const buttons = slotButtons();
-    if (collectIndex >= buttons.length) {
-        resumeIndex = buttons.length;
-        saveState();
-        return finishCollect();
-    }
-    resumeIndex = collectIndex;
-    saveState();
+    const index = nextUnhandled();
+    if (index < 0) return finishCollect();
+    collectIndex = index;
     awaitingDialog = true;
-    buttons[collectIndex].click();
+    awaitingSince = Date.now();
+    slotButtons()[index].click();
 }
 
 // `silent` is for CLEAR, which prints its own message.
@@ -659,6 +745,7 @@ function init() {
     renderRateLine();
     syncButtons();
     if (slots.length) refreshRates(slots[0].league);
+    document.addEventListener('click', onSlotButtonClick, true);
     document.addEventListener('click', onLinkClick, true);
     setInterval(ensureOverlayBar, 300);
 
