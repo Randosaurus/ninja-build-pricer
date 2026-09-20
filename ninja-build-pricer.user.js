@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.13.3
+// @version      0.13.4
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -140,14 +140,13 @@ function buildUi() {
         ui.filterRow);
     ui.rateLine = el('div', { style: 'color:#9ca3af; font-size:14px;' });
     ui.gemNote = el('div', {
-        textContent: 'Gem prices come from poe.ninja (one price per gem, no lowest); the totals use them for both columns.',
+        textContent: 'Gem prices come from poe.ninja and are not checked live against the trade API.',
         style: 'color:#6b7280; font-size:13px; display:none;',
     });
-    ui.rateBlock = el('div', { style: 'display:flex; flex-direction:column; gap:4px;' }, ui.rateLine, ui.gemNote);
+    ui.rateBlock = el('div', { style: 'display:flex; flex-direction:column; gap:18px;' }, ui.rateLine, ui.gemNote);
     ui.table = el('div', { style: 'overflow-y:auto; flex:1; min-height:140px; background:#090a0f; border:1px solid #1f2937; border-radius:6px;' });
     // A bar between the list and the log: drag it to give one of them more room.
     ui.splitter = el('div', {
-        title: 'Drag to resize the list and the log',
         style: 'flex:none; height:12px; margin:-12px 0; cursor:ns-resize; display:flex; align-items:center; justify-content:center;',
     }, el('div', { style: 'width:56px; height:4px; border-radius:2px; background:#374151;' }));
     ui.log = el('div', { style: 'flex:none; height:120px; overflow-y:auto; background:#090a0f; border:1px solid #1f2937; border-radius:6px; padding:8px; font:14px monospace;' });
@@ -159,7 +158,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.13.3', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v0.13.4', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -170,7 +169,6 @@ function buildUi() {
             ui.log));
 
     ui.grip = el('div', {
-        title: 'Drag to resize (the panel grows to the left)',
         style: 'position:absolute; left:0; bottom:0; width:22px; height:22px; cursor:nesw-resize; z-index:2; ' +
                'background:linear-gradient(45deg, #6b7280 50%, transparent 50%);',
     });
@@ -392,9 +390,9 @@ function renderTable() {
         const gemsOnly = filter.gems && !filter.gear && !filter.tree && !filter.flasks;
         ui.table.append(el('div', {
             textContent: gemsOnly
-                ? 'Only Gems is ticked. Press PRICE ALL to price the gems of this build.'
-                : 'No queries yet. COLLECT 1 BY 1: pick the mods per item and click "Add to list". COLLECT ALL: take the default mods for every item.',
-            style: 'padding:12px; color:#6b7280;',
+                ? 'Only Gems is ticked. Press PRICE ALL to list their prices.'
+                : 'No queries yet.\nCOLLECT 1 BY 1: pick the mods per item and click "Add to list".\nCOLLECT ALL: take the default mods for every item.',
+            style: 'padding:12px; color:#6b7280; white-space:pre-line;',
         }));
         return;
     }
@@ -408,8 +406,8 @@ function renderTable() {
     const shareOf = (value) => (totalMedian ? `${Math.round((value / totalMedian) * 100)}%` : '-');
 
     const cell = (text, extra = '') => el('td', { textContent: text, style: `padding:6px 8px; ${extra}` });
-    const tick = (checked, onChange, title) => {
-        const box = el('input', { type: 'checkbox', checked, title });
+    const tick = (checked, onChange) => {
+        const box = el('input', { type: 'checkbox', checked });
         box.style.cssText = 'width:17px; height:17px; margin:0 8px 0 0; cursor:pointer; flex:none;';
         box.disabled = running;
         box.onchange = () => onChange(box.checked);
@@ -417,17 +415,16 @@ function renderTable() {
     };
     // The item name opens the trade search in a new tab (ninja's own link, rebuilt from the saved query).
     const nameCell = (slot) => el('td', { style: 'padding:6px 8px 6px 20px;' }, el('div', { style: 'display:flex; align-items:center;' },
-        tick(slotOn(slot), (on) => { slot.on = on; saveState(); renderTable(); }, 'Tick to include this item in PRICE ALL and the sums'),
+        tick(slotOn(slot), (on) => { slot.on = on; saveState(); renderTable(); }),
         el('a', {
             textContent: slot.label,
             href: `${TRADE_LINK_PREFIX}${encodeURIComponent(slot.league)}?q=${encodeURIComponent(JSON.stringify(slot.query))}`,
             target: '_blank',
             rel: 'noopener',
-            title: 'Open this search on the trade site',
             style: 'color:inherit; text-decoration:underline dotted;',
         })));
     const removeCell = (slot) => {
-        const x = el('span', { textContent: '✕', title: 'Remove from the list', style: 'cursor:pointer; color:#9ca3af; padding:2px 6px; border-radius:4px;' });
+        const x = el('span', { textContent: '✕', style: 'cursor:pointer; color:#9ca3af; padding:2px 6px; border-radius:4px;' });
         x.onmouseenter = () => { x.style.color = '#ef4444'; };
         x.onmouseleave = () => { x.style.color = '#9ca3af'; };
         x.onclick = () => removeSlot(slot);
@@ -520,7 +517,7 @@ function appendGems(groupHeader, cell, tick, shareOf, table) {
         };
         table.append(el('tr', { style: `color:${on ? color : '#6b7280'}; opacity:${on ? 1 : 0.6}; font-size:14px;` },
             el('td', { style: 'padding:6px 8px 6px 28px;' }, el('div', { style: 'display:flex; align-items:center;' },
-                tick(on, toggle, 'Tick to include this gem in the sums (applies to every copy of it)'),
+                tick(on, toggle),
                 `${name}${r && r.chaos && !r.exact ? ' ≈' : ''}`)),
             cell(r && r.chaos ? fmtPrice(r.chaos) : 'no price', 'white-space:nowrap;'),
             cell('-'),
