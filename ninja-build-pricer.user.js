@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.8.3
+// @version      0.9.0
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -39,6 +39,7 @@ const folds = { gear: true, tree: true, gems: false, flasks: true }; // which gr
 let rates = {};                // currency code -> value in chaos, from poe.ninja's economy
 let ratesAt = 0;               // when `rates` were fetched (ms)
 let collecting = false;
+let collectMode = null;        // 'manual' (COLLECT 1 BY 1: the user picks the mods) or 'all' (COLLECT ALL: ninja's default mods)
 let collectIndex = -1;         // slot button whose item window is being worked on
 let skipped = [];              // slot indices the user skipped; with the saved queries they count as done
 let awaitingDialog = false;    // true from clicking a slot button until its item window is marked
@@ -105,7 +106,8 @@ function buildUi() {
         textContent: 'IDLE',
         style: 'background:#374151; color:#9ca3af; padding:3px 12px; border-radius:14px; font-size:14px; font-weight:bold;',
     });
-    ui.collect = el('button', { textContent: 'COLLECT', style: `${BTN} background:#10b981; flex:1;` });
+    ui.collect = el('button', { textContent: 'COLLECT 1 BY 1', style: `${BTN} background:#10b981; flex:1;` });
+    ui.collectAll = el('button', { textContent: 'COLLECT ALL', style: `${BTN} background:#0d9488; flex:1;` });
     ui.skip = el('button', { textContent: 'SKIP', style: `${BTN} background:#6b7280; flex:1; display:none;` });
     ui.run = el('button', { textContent: 'PRICE ALL', style: `${BTN} background:#3b82f6; flex:1;` });
     ui.stop = el('button', { textContent: 'STOP', style: `${BTN} background:#ef4444; flex:1; display:none;` });
@@ -149,10 +151,10 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.8.3', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.9.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
-            el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
+            el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
             ui.filterBlock,
             ui.rateBlock,
             ui.table,
@@ -173,7 +175,8 @@ function buildUi() {
     ui.toggle.onclick = () => {
         ui.panel.style.display = ui.panel.style.display === 'none' ? 'flex' : 'none';
     };
-    ui.collect.onclick = () => (collecting ? finishCollect() : startCollect());
+    ui.collect.onclick = () => (collecting ? finishCollect() : startCollect('manual'));
+    ui.collectAll.onclick = () => (collecting ? finishCollect() : startCollect('all'));
     ui.skip.onclick = skipSlot;
     ui.run.onclick = runAll;
     ui.stop.onclick = () => { stopRequested = true; log('Stop requested, finishing the current request...', 'warn'); };
@@ -271,11 +274,18 @@ function setStatus(text, background = '#374151', color = '#9ca3af') {
 }
 
 function syncButtons() {
-    ui.collect.textContent = collecting ? 'FINISH' : 'COLLECT';
-    ui.skip.style.display = collecting ? '' : 'none';
+    const manual = collecting && collectMode === 'manual';
+    const all = collecting && collectMode === 'all';
+    ui.collect.textContent = manual ? 'FINISH' : 'COLLECT 1 BY 1';
+    ui.collectAll.textContent = all ? 'FINISH' : 'COLLECT ALL';
+    // while collecting, only the button of the running mode stays, as its own FINISH
+    ui.collect.style.display = all ? 'none' : '';
+    ui.collectAll.style.display = manual ? 'none' : '';
+    ui.skip.style.display = manual ? '' : 'none';
     ui.stop.style.display = running ? '' : 'none';
     ui.run.style.display = running ? 'none' : '';
     setEnabled(ui.collect, !running);
+    setEnabled(ui.collectAll, !running);
     setEnabled(ui.run, !collecting);
     setEnabled(ui.clear, !running);
     for (const box of Object.values(ui.boxes)) box.disabled = running;
@@ -317,7 +327,7 @@ function renderTable() {
         ui.table.append(el('div', {
             textContent: gemsOnly
                 ? 'Only Gems is ticked. Press PRICE ALL to price the gems of this build.'
-                : 'No queries yet. Press COLLECT, then pick mods per item and click "Add to list".',
+                : 'No queries yet. COLLECT 1 BY 1: pick the mods per item and click "Add to list". COLLECT ALL: take the default mods for every item.',
             style: 'padding:12px; color:#6b7280;',
         }));
         return;
@@ -617,6 +627,11 @@ function ensureOverlayBar() {
     if (collecting && awaitingDialog) {
         if (Date.now() - awaitingSince > AWAIT_DIALOG_MS) {
             awaitingDialog = false;
+            if (collectMode === 'all' && !openedByUser) {
+                // nobody is there to click on: do not wait for a window that never came
+                log(`Slot ${collectIndex + 1} did not open, skipping it.`, 'warn');
+                skipSlot();
+            }
         } else {
             const fresh = [...document.querySelectorAll(TRADE_LINK)]
                 .map((link) => link.closest('[role="dialog"]'))
@@ -645,6 +660,16 @@ function ensureOverlayBar() {
         if (!filter[category] && dialog.getAttribute('data-nbp-user') !== '1') {
             closeModal();
             setTimeout(nextSlot, 300);
+            return;
+        }
+        // COLLECT ALL: no picking, the query is taken as ninja built it (its default mods).
+        if (collectMode === 'all' && dialog.getAttribute('data-nbp-user') !== '1') {
+            if (saveSlot(dialog, link)) {
+                closeModal();
+                setTimeout(nextSlot, 300);
+            } else {
+                skipSlot();
+            }
             return;
         }
     }
@@ -689,14 +714,20 @@ function onLinkClick(event) {
     if (link !== itemLink(dialog)) return;
     event.preventDefault();
     event.stopPropagation();
+    if (!saveSlot(dialog, link)) return;
+    closeModal();
+    setTimeout(nextSlot, 400);
+}
 
+// Stores the query behind the item's trade link for the current slot. Returns false when it cannot be read.
+function saveSlot(dialog, link) {
     let url;
     let query;
     try {
         ({ url, query } = parseLink(link));
     } catch (e) {
         log(`Could not read the query from the link: ${e.message}`, 'error');
-        return;
+        return false;
     }
     const league = decodeURIComponent(url.pathname.slice('/trade/search/'.length)).split('/')[0];
     const label = modalLabel(link, collectIndex);
@@ -708,11 +739,10 @@ function onLinkClick(event) {
     renderTable();
     log(`Saved query ${slots.length}: ${label}`);
     if (!rates.divine) refreshRates(league);
-    closeModal();
-    setTimeout(nextSlot, 400);
+    return true;
 }
 
-function startCollect() {
+function startCollect(mode = 'manual') {
     if (!filter.gear && !filter.tree && !filter.flasks) {
         log(filter.gems ? 'Gems need no collecting. Press PRICE ALL.' : 'Tick at least one category first.', 'warn');
         return;
@@ -728,13 +758,18 @@ function startCollect() {
     }
     const done = slots.length + skipped.length;
     collecting = true;
+    collectMode = mode;
     collectIndex = -1;
     setStatus('COLLECTING', '#10b981', '#fff');
     syncButtons();
     renderTable();
-    log(done
-        ? `Continuing with the open slots (${done} of ${total} done).`
-        : 'Collecting: pick the mods, then click "Add to list" in the item window (or Skip).');
+    if (mode === 'all') {
+        log(`Collecting every open slot with ninja's default mods${done ? ` (${done} of ${total} already done)` : ''}...`);
+    } else {
+        log(done
+            ? `Continuing with the open slots (${done} of ${total} done).`
+            : 'Collecting: pick the mods, then click "Add to list" in the item window (or Skip).');
+    }
     nextSlot();
 }
 
@@ -763,6 +798,7 @@ function nextSlot() {
 function finishCollect(silent = false) {
     if (!collecting) return;
     collecting = false;
+    collectMode = null;
     awaitingDialog = false;
     closeModal();
     ensureOverlayBar();
