@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.4.0
+// @version      0.5.0
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -17,6 +17,7 @@
 const TRADE_LINK_PREFIX = 'https://www.pathofexile.com/trade/search/';
 const TRADE_API = 'https://www.pathofexile.com/api/trade';
 const RATES_URL = 'https://poe.ninja/poe1/api/economy/exchange/current/overview';
+const GEMS_URL = 'https://poe.ninja/poe1/api/economy/stash/current/item/overview';
 const RATES_MAX_AGE_MS = 30 * 60 * 1000;
 const MIN_GAP_MS = 3000;       // minimum spacing between any two trade requests
 const PRICE_SAMPLE = 10;       // the fetch endpoint returns at most 10 listings per call
@@ -25,6 +26,8 @@ const MAX_WAIT_S = 180;        // longest single wait before a request
 
 // ── state ───────────────────────────────────────────────────────────
 let slots = [];                // [{ index, label, league, query, result }]
+let gems = [];                 // [{ slot, item, league, type, level, quality, corrupted, result }] read from the item windows
+let gemsOpen = false;          // whether the gem list in the table is unfolded (not saved)
 let rates = {};                // currency code -> value in chaos, from poe.ninja's economy
 let ratesAt = 0;               // when `rates` were fetched (ms)
 let collecting = false;
@@ -50,6 +53,7 @@ function loadState() {
     const saved = readJson(storeKey());
     slots = saved && Array.isArray(saved.slots) ? saved.slots : [];
     skipped = saved && Array.isArray(saved.skipped) ? saved.skipped : [];
+    gems = saved && Array.isArray(saved.gems) ? saved.gems : [];
     if (saved && saved.skipped === undefined && saved.resumeIndex) {
         // Older saves only knew a resume position: what lies before it without a query was skipped.
         for (let i = 0; i < saved.resumeIndex; i++) {
@@ -63,7 +67,7 @@ function loadState() {
 }
 
 function saveState() {
-    GM_setValue(storeKey(), JSON.stringify({ savedAt: Date.now(), skipped, slots }));
+    GM_setValue(storeKey(), JSON.stringify({ savedAt: Date.now(), skipped, gems, slots }));
 }
 
 // ── UI ──────────────────────────────────────────────────────────────
@@ -108,7 +112,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); resize:both; overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.4.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.5.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:10px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
@@ -129,6 +133,7 @@ function buildUi() {
         if (collecting) finishCollect(true);
         slots = [];
         skipped = [];
+        gems = [];
         saveState();
         renderTable();
         log('Cleared saved queries for this build.', 'warn');
@@ -188,16 +193,20 @@ function fmtPrice(chaos) {
     return `${Math.round(chaos).toLocaleString('en-US')} c`;
 }
 
+const gemsSum = () => gems.reduce((sum, g) => sum + ((g.result && g.result.chaos) || 0), 0);
+const gemsPriced = () => gems.filter((g) => g.result && g.result.chaos);
+
 function renderTable() {
     ui.table.textContent = '';
-    if (!slots.length) {
-        ui.table.append(el('div', { textContent: 'No queries yet. Press COLLECT, then pick mods per item and click "Trade".', style: 'padding:12px; color:#6b7280;' }));
+    if (!slots.length && !gems.length) {
+        ui.table.append(el('div', { textContent: 'No queries yet. Press COLLECT, then pick mods per item and click "Add to list".', style: 'padding:12px; color:#6b7280;' }));
         return;
     }
     const priced = slots.filter((s) => s.result && s.result.median != null);
-    const totalMedian = priced.reduce((sum, s) => sum + s.result.median, 0);
-    const totalLowest = priced.reduce((sum, s) => sum + (s.result.lowest || 0), 0);
-    const sorted = [...slots].sort((a, b) => ((b.result && b.result.median) || -1) - ((a.result && a.result.median) || -1));
+    const gemTotal = gemsSum();
+    const totalMedian = priced.reduce((sum, s) => sum + s.result.median, 0) + gemTotal;
+    const totalLowest = priced.reduce((sum, s) => sum + (s.result.lowest || 0), 0) + gemTotal;
+    const shareOf = (value) => (totalMedian ? `${Math.round((value / totalMedian) * 100)}%` : '-');
 
     const cell = (text, extra = '') => el('td', { textContent: text, style: `padding:6px 8px; ${extra}` });
     // The item name opens the trade search in a new tab (ninja's own link, rebuilt from the saved query).
@@ -212,7 +221,18 @@ function renderTable() {
     const table = el('table', { style: 'width:100%; border-collapse:collapse; font-size:15px;' });
     table.append(el('tr', { style: 'color:#9ca3af; text-align:left;' },
         ...['Item', 'Median', 'Lowest', 'Listings', 'Share'].map((t) => el('th', { textContent: t, style: 'padding:6px 8px;' }))));
-    for (const slot of sorted) {
+
+    // Items and the gem group share one list, ordered by price.
+    const entries = slots.map((slot) => ({ slot, value: (slot.result && slot.result.median) || -1 }));
+    if (gems.length) entries.push({ gems: true, value: gemsPriced().length ? gemTotal : -1 });
+    entries.sort((a, b) => b.value - a.value);
+
+    for (const entry of entries) {
+        if (entry.gems) {
+            appendGemRows(table, cell, shareOf);
+            continue;
+        }
+        const slot = entry.slot;
         const r = slot.result;
         let median = '-';
         let lowest = '-';
@@ -225,20 +245,57 @@ function renderTable() {
             median = fmtPrice(r.median);
             lowest = fmtPrice(r.lowest);
             count = `${r.used}/${r.total}`;
-            share = totalMedian ? `${Math.round((r.median / totalMedian) * 100)}%` : '-';
+            share = shareOf(r.median);
         }
         table.append(el('tr', { style: `color:${color}; border-top:1px solid #1f2937;` },
             nameCell(slot), cell(median, 'white-space:nowrap;'), cell(lowest, 'white-space:nowrap;'), cell(count), cell(share)));
     }
-    if (priced.length) {
+    if (priced.length || gemsPriced().length) {
         const style = 'color:#f59e0b; font-weight:bold; border-top:1px solid #374151;';
         table.append(el('tr', { style },
-            cell(`Total (${priced.length}/${slots.length} priced)`),
+            cell(`Total (${priced.length}/${slots.length} items priced)`),
             cell(fmtPrice(totalMedian), 'white-space:nowrap;'),
             cell(fmtPrice(totalLowest), 'white-space:nowrap;'),
             cell(''), cell('')));
     }
+    if (gemsPriced().length) {
+        ui.table.append(table, el('div', {
+            textContent: 'Gem prices come from poe.ninja (one price per gem, no lowest); the totals use them for both columns.',
+            style: 'padding:6px 8px; color:#6b7280; font-size:13px;',
+        }));
+        return;
+    }
     ui.table.append(table);
+}
+
+// The gems of the build as one row that unfolds into the single gems.
+function appendGemRows(table, cell, shareOf) {
+    const total = gemsSum();
+    const known = gemsPriced().length;
+    const toggle = el('td', { style: 'padding:6px 8px; cursor:pointer; user-select:none;' },
+        `${gemsOpen ? '▾' : '▸'} Gems (${gems.length})`);
+    const head = el('tr', { style: 'border-top:1px solid #1f2937;' }, toggle,
+        cell(known ? fmtPrice(total) : '-', 'white-space:nowrap;'),
+        cell('-'),
+        cell(known ? `${known}/${gems.length}` : '-'),
+        cell(known ? shareOf(total) : '-'));
+    head.onclick = () => { gemsOpen = !gemsOpen; renderTable(); };
+    head.style.cursor = 'pointer';
+    table.append(head);
+    if (!gemsOpen) return;
+    const sorted = [...gems].sort((a, b) => ((b.result && b.result.chaos) || -1) - ((a.result && a.result.chaos) || -1));
+    for (const gem of sorted) {
+        const r = gem.result;
+        const state = `${gem.level}/${gem.quality}${gem.corrupted ? 'c' : ''}`;
+        const name = `${(r && r.name) || typeName(gem.type)} ${state}`;
+        const color = r && r.chaos ? '#cbd5e1' : '#f59e0b';
+        table.append(el('tr', { style: `color:${color}; font-size:14px;`, title: `in ${gem.item}` },
+            cell(`${name}${r && r.chaos && !r.exact ? ' ≈' : ''}`, 'padding-left:28px;'),
+            cell(r && r.chaos ? fmtPrice(r.chaos) : 'no price', 'white-space:nowrap;'),
+            cell('-'),
+            cell(r && r.chaos ? String(r.count) : '-'),
+            cell(r && r.chaos ? shareOf(r.chaos) : '-')));
+    }
 }
 
 // ── collecting: intercept ninja's "Search on Trade" links ───────────
@@ -324,6 +381,41 @@ function hideHref(link) {
     hrefWatchers.set(link, watcher);
 }
 
+const typeName = (type) => (typeof type === 'string' ? type : type.option);
+const typeKey = (type) => (typeof type === 'string' ? type : `${type.option}|${type.discriminator}`);
+
+// The gems socketed in an item have an icon-only trade link in its window. Its query says
+// which gem it is: the type (a name, or a name plus an alternate-quality marker), level,
+// quality and whether it is corrupted. Read on every tick until the window stops changing.
+function harvestGems(dialog, link, label) {
+    const found = [];
+    for (const other of dialog.querySelectorAll(TRADE_LINK)) {
+        if (other === link) continue;
+        try {
+            const { url, query } = parseLink(other);
+            const filters = (query.query.filters && query.query.filters.misc_filters && query.query.filters.misc_filters.filters) || {};
+            found.push({
+                slot: collectIndex,
+                item: label,
+                league: decodeURIComponent(url.pathname.slice('/trade/search/'.length)).split('/')[0],
+                type: query.query.type,
+                level: (filters.gem_level && filters.gem_level.min) || 0,
+                quality: (filters.quality && filters.quality.min) || 0,
+                corrupted: !!filters.corrupted && String(filters.corrupted.option) === 'true',
+                result: null,
+            });
+        } catch (e) {
+            // not a gem link, ignore
+        }
+    }
+    const signature = JSON.stringify(found.map((g) => [g.type, g.level, g.quality, g.corrupted]));
+    if (dialog.dataset.nbpGems === signature) return;
+    dialog.dataset.nbpGems = signature;
+    gems = gems.filter((g) => g.slot !== collectIndex).concat(found);
+    saveState();
+    renderTable();
+}
+
 const ADD_LABEL = 'Add to list ';
 const LINK_FONT_SIZE = '14px';
 
@@ -394,6 +486,7 @@ function ensureOverlayBar() {
             return;
         }
     }
+    harvestGems(dialog, link, modalLabel(link, collectIndex));
     relabelLink(link);
     if (existing && link.parentElement.contains(existing)) return;
     if (existing) existing.remove();
@@ -700,17 +793,62 @@ async function priceSlot(slot) {
     return { ...cheapestMedian(entries.map(listingChaos)), total: found.total || ids.length };
 }
 
+// One call returns every gem poe.ninja tracks. Rows use the same type/level/quality/corrupted
+// facts as the item window's gem links, so a gem is matched exactly when ninja has that state,
+// and otherwise by the closest state (level counts most, then quality; corrupted only as a last resort).
+function matchGem(gem, rows) {
+    let best = null;
+    let bestScore = Infinity;
+    for (const row of rows) {
+        const score = Math.abs((row.gemLevel || 0) - gem.level) * 10
+            + Math.abs((row.gemQuality || 0) - gem.quality)
+            + (!!row.corrupted !== gem.corrupted ? 1000 : 0);
+        if (score < bestScore || (score === bestScore && row.listingCount > best.listingCount)) {
+            best = row;
+            bestScore = score;
+        }
+    }
+    if (!best) return { error: 'not on poe.ninja' };
+    return { chaos: best.chaosValue, count: best.listingCount, name: best.name, exact: bestScore === 0, at: Date.now() };
+}
+
+async function priceGems(league) {
+    if (!gems.length) return;
+    let lines;
+    try {
+        const res = await fetch(`${GEMS_URL}?league=${encodeURIComponent(league)}&type=SkillGem`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        lines = (await res.json()).lines || [];
+    } catch (e) {
+        log(`Could not load gem prices: ${e.message}`, 'error');
+        return;
+    }
+    const byType = new Map();
+    for (const row of lines) {
+        if (!(row.chaosValue > 0)) continue;
+        const key = typeKey((row.tradeFilter && row.tradeFilter.query && row.tradeFilter.query.type) || row.name);
+        if (!byType.has(key)) byType.set(key, []);
+        byType.get(key).push(row);
+    }
+    for (const gem of gems) gem.result = matchGem(gem, byType.get(typeKey(gem.type)) || []);
+    saveState();
+    renderTable();
+    log(`Gems priced: ${gemsPriced().length} of ${gems.length} found on poe.ninja, ${fmtPrice(gemsSum())} in total.`);
+}
+
 async function runAll() {
     if (running || collecting) return;
-    if (!slots.length) { log('Nothing to price. Collect queries first.', 'warn'); return; }
-    if (!(await refreshRates(slots[0].league))) return;
+    if (!slots.length && !gems.length) { log('Nothing to price. Collect queries first.', 'warn'); return; }
+    const league = (slots[0] || gems[0]).league;
+    if (!(await refreshRates(league))) return;
     running = true;
     stopRequested = false;
     setStatus('RUNNING', '#3b82f6', '#fff');
     syncButtons();
     renderTable();
-    log(`Pricing ${slots.length} items (about ${slots.length * 2} requests).`);
+    log(`Pricing ${slots.length} items (about ${slots.length * 2} requests) and ${gems.length} gems.`);
     try {
+        await priceGems(league);
         for (const slot of slots) {
             if (stopRequested) break;
             try {
