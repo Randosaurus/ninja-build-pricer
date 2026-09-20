@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.13.4
+// @version      0.13.5
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -135,7 +135,7 @@ function buildUi() {
         ui.filterRow.append(el('label', { style: 'display:flex; gap:6px; align-items:center; cursor:pointer;' }, box, title));
     }
 
-    ui.filterBlock = el('div', { style: 'display:flex; flex-direction:column; gap:8px;' },
+    ui.filterBlock = el('div', { style: 'display:flex; flex-direction:column; gap:13px;' },
         el('div', { textContent: 'What to collect:', style: 'color:#9ca3af; font-size:14px; font-weight:bold;' }),
         ui.filterRow);
     ui.rateLine = el('div', { style: 'color:#9ca3af; font-size:14px;' });
@@ -158,11 +158,13 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v0.13.4', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v0.13.5', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
             ui.filterBlock,
+            // a line between what the user sets (buttons, boxes) and what the tool reports (rates, list)
+            el('div', { style: 'flex:none; height:1px; background:#2a2e3d;' }),
             ui.rateBlock,
             ui.table,
             ui.splitter,
@@ -385,7 +387,7 @@ function removeSlot(slot) {
 
 function renderTable() {
     ui.table.textContent = '';
-    ui.gemNote.style.display = 'none';
+    ui.gemNote.style.display = filter.gems ? '' : 'none'; // shown whenever the Gems box is ticked
     if (!slots.length && !gems.length) {
         const gemsOnly = filter.gems && !filter.gear && !filter.tree && !filter.flasks;
         ui.table.append(el('div', {
@@ -491,7 +493,6 @@ function renderTable() {
             cell(''), cell(''), cell('')));
     }
     ui.table.append(table);
-    if (filter.gems && gemsPriced().length) ui.gemNote.style.display = '';
 }
 
 // The gems of the build as one group that unfolds into the single gems.
