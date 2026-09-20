@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.10.0
+// @version      0.10.1
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -28,11 +28,11 @@ const MAX_WAIT_S = 180;        // longest single wait before a request
 // ── state ───────────────────────────────────────────────────────────
 let slots = [];                // [{ index, label, league, query, result }]
 let gems = [];                 // [{ name, level, quality, corrupted, result }] read from the page's Skills list
-// The four categories of the panel, in the order they are shown. A ticked category is collected
+// The four categories of the panel, in the order they are shown (Gems last, its rows have no remove button). A ticked category is collected
 // and priced; an unticked one is skipped by both. Jewels (key "tree") = every jewel: base, cluster,
 // abyss and everything under "Other" (timeless jewels), Flasks = flasks and tinctures, Gear = everything
 // else in the equipment (a trinket is never collected).
-const CATEGORIES = [['gear', 'Gear'], ['tree', 'Jewels'], ['gems', 'Gems'], ['flasks', 'Flasks']];
+const CATEGORIES = [['gear', 'Gear'], ['tree', 'Jewels'], ['flasks', 'Flasks'], ['gems', 'Gems']];
 let filter = { gear: true, tree: true, gems: true, flasks: true };
 let cats = {};                 // slot index -> category, known once the slot's window was opened
 let gemsOff = [];              // gem keys (name, level, quality, corrupted) the user unticked in the list
@@ -153,7 +153,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.10.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.10.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
