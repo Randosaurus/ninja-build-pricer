@@ -1,0 +1,680 @@
+// ==UserScript==
+// @name         ninja-build-pricer
+// @namespace    ninja.build.pricer
+// @version      0.3.2
+// @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
+// @match        https://poe.ninja/poe1/builds/*
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @connect      www.pathofexile.com
+// ==/UserScript==
+
+(() => {
+'use strict';
+
+// ── constants ───────────────────────────────────────────────────────
+const TRADE_LINK_PREFIX = 'https://www.pathofexile.com/trade/search/';
+const TRADE_API = 'https://www.pathofexile.com/api/trade';
+const RATES_URL = 'https://poe.ninja/poe1/api/economy/exchange/current/overview';
+const RATES_MAX_AGE_MS = 30 * 60 * 1000;
+const MIN_GAP_MS = 3000;       // minimum spacing between any two trade requests
+const PRICE_SAMPLE = 10;       // the fetch endpoint returns at most 10 listings per call
+const LONG_WINDOW_S = 21600;   // 6h window: never worth waiting out, abort the run instead
+const MAX_WAIT_S = 180;        // longest single wait before a request
+
+// ── state ───────────────────────────────────────────────────────────
+let slots = [];                // [{ index, label, league, query, result }]
+let rates = {};                // currency code -> value in chaos, from poe.ninja's economy
+let ratesAt = 0;               // when `rates` were fetched (ms)
+let collecting = false;
+let collectIndex = -1;         // slot button whose item window is being worked on
+let resumeIndex = 0;           // where the next COLLECT continues; only CLEAR resets it
+let awaitingDialog = false;    // true from clicking a slot button until its item window is marked
+let running = false;
+let stopRequested = false;
+
+const storeKey = () => `nbp:${location.pathname}`;
+const ratesKey = (league) => `nbp:rates:${league}`;
+
+function readJson(key) {
+    try {
+        return JSON.parse(GM_getValue(key, 'null'));
+    } catch (e) {
+        return null;
+    }
+}
+
+function loadState() {
+    const saved = readJson(storeKey());
+    slots = saved && Array.isArray(saved.slots) ? saved.slots : [];
+    resumeIndex = (saved && saved.resumeIndex) || 0;
+    // Only for displaying old results; refreshRates() renews them when they are stale.
+    const savedRates = slots.length && readJson(ratesKey(slots[0].league));
+    rates = savedRates ? savedRates.rates : {};
+    ratesAt = savedRates ? savedRates.at : 0;
+}
+
+function saveState() {
+    GM_setValue(storeKey(), JSON.stringify({ savedAt: Date.now(), resumeIndex, slots }));
+}
+
+// ── UI ──────────────────────────────────────────────────────────────
+function el(tag, props = {}, ...children) {
+    const node = document.createElement(tag);
+    const { style, ...rest } = props;
+    Object.assign(node, rest);
+    if (style) node.style.cssText = style;
+    for (const child of children) node.append(child);
+    return node;
+}
+
+const BTN = 'border:none; padding:10px 14px; border-radius:6px; font:bold 16px sans-serif; cursor:pointer; color:#fff;';
+
+const ui = {};
+
+function buildUi() {
+    ui.toggle = el('button', {
+        textContent: '💰 Build Pricer',
+        style: 'position:fixed; top:45px; right:10px; z-index:999999; background:#181a24; color:#f59e0b; ' +
+               'border:1px solid #374151; padding:8px 14px; border-radius:6px; font:bold 16px sans-serif; ' +
+               'cursor:pointer; box-shadow:0 4px 12px rgba(0,0,0,.5);',
+    });
+    ui.status = el('span', {
+        textContent: 'IDLE',
+        style: 'background:#374151; color:#9ca3af; padding:3px 12px; border-radius:14px; font-size:14px; font-weight:bold;',
+    });
+    ui.collect = el('button', { textContent: 'COLLECT', style: `${BTN} background:#10b981; flex:1;` });
+    ui.skip = el('button', { textContent: 'SKIP', style: `${BTN} background:#6b7280; flex:1; display:none;` });
+    ui.run = el('button', { textContent: 'PRICE ALL', style: `${BTN} background:#3b82f6; flex:1;` });
+    ui.stop = el('button', { textContent: 'STOP', style: `${BTN} background:#ef4444; flex:1; display:none;` });
+    ui.clear = el('button', { textContent: 'CLEAR', style: `${BTN} background:#374151;` });
+
+    ui.rateLine = el('div', { style: 'color:#9ca3af; font-size:14px;' });
+    ui.table = el('div', { style: 'overflow-y:auto; flex:1; min-height:140px; background:#090a0f; border:1px solid #1f2937; border-radius:6px;' });
+    ui.log = el('div', { style: 'height:120px; overflow-y:auto; background:#090a0f; border:1px solid #1f2937; border-radius:6px; padding:8px; font:14px monospace;' });
+
+    ui.panel = el('div', {
+        id: 'nbp-panel',
+        style: 'position:fixed; top:90px; right:10px; z-index:999999; width:600px; height:680px; min-width:420px; ' +
+               'background:#0f1015; border:1px solid #2a2e3d; border-radius:8px; color:#e1e7ec; font:16px sans-serif; ' +
+               'box-shadow:0 10px 30px rgba(0,0,0,.8); resize:both; overflow:hidden; display:none; flex-direction:column;',
+    },
+        el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
+            el('span', { textContent: '💰 ninja-build-pricer v0.3.2', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            ui.status),
+        el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:10px; flex:1; overflow:hidden;' },
+            el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
+            ui.rateLine,
+            ui.table,
+            ui.log));
+
+    document.body.append(ui.toggle, ui.panel);
+    ui.toggle.onclick = () => {
+        ui.panel.style.display = ui.panel.style.display === 'none' ? 'flex' : 'none';
+    };
+    ui.collect.onclick = () => (collecting ? finishCollect() : startCollect());
+    ui.skip.onclick = skipSlot;
+    ui.run.onclick = runAll;
+    ui.stop.onclick = () => { stopRequested = true; log('Stop requested, finishing the current request...', 'warn'); };
+    ui.clear.onclick = () => {
+        if (running) return;
+        if (collecting) finishCollect(true);
+        slots = [];
+        resumeIndex = 0;
+        saveState();
+        renderTable();
+        log('Cleared saved queries for this build.', 'warn');
+    };
+}
+
+function renderRateLine() {
+    if (!rates.divine) {
+        ui.rateLine.textContent = 'Rates: not loaded yet';
+        return;
+    }
+    const d = new Date(ratesAt);
+    const pad = (n) => String(n).padStart(2, '0');
+    const when = `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    ui.rateLine.textContent = `1 div = ${Math.round(rates.divine).toLocaleString('en-US')} chaos (last fetched ${when})`;
+}
+
+function log(message, level = 'info') {
+    const colors = { info: '#10b981', warn: '#f59e0b', error: '#ef4444' };
+    const time = new Date().toTimeString().slice(0, 8);
+    console.log(`[ninja-build-pricer] ${message}`);
+    if (!ui.log) return;
+    const line = el('div', { textContent: `[${time}] ${message}`, style: `color:${colors[level]};` });
+    ui.log.append(line);
+    ui.log.scrollTop = ui.log.scrollHeight;
+}
+
+function setStatus(text, background = '#374151', color = '#9ca3af') {
+    ui.status.textContent = text;
+    ui.status.style.background = background;
+    ui.status.style.color = color;
+}
+
+function syncButtons() {
+    ui.collect.textContent = collecting ? 'FINISH' : 'COLLECT';
+    ui.skip.style.display = collecting ? '' : 'none';
+    ui.stop.style.display = running ? '' : 'none';
+    ui.run.style.display = running ? 'none' : '';
+    setEnabled(ui.collect, !running);
+    setEnabled(ui.run, !collecting);
+    setEnabled(ui.clear, !running);
+}
+
+function setEnabled(button, enabled) {
+    button.disabled = !enabled;
+    button.style.opacity = enabled ? '1' : '0.4';
+    button.style.cursor = enabled ? 'pointer' : 'not-allowed';
+}
+
+// Divine from one divine's worth of chaos upwards (mirrors included), chaos below that.
+function fmtPrice(chaos) {
+    if (chaos == null) return '-';
+    if (rates.divine && chaos >= rates.divine) {
+        return `${(chaos / rates.divine).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} div`;
+    }
+    if (chaos < 1) return '<1 c';
+    return `${Math.round(chaos).toLocaleString('en-US')} c`;
+}
+
+function renderTable() {
+    ui.table.textContent = '';
+    if (!slots.length) {
+        ui.table.append(el('div', { textContent: 'No queries yet. Press COLLECT, then pick mods per item and click "Trade".', style: 'padding:12px; color:#6b7280;' }));
+        return;
+    }
+    const priced = slots.filter((s) => s.result && s.result.median != null);
+    const totalMedian = priced.reduce((sum, s) => sum + s.result.median, 0);
+    const totalLowest = priced.reduce((sum, s) => sum + (s.result.lowest || 0), 0);
+    const sorted = [...slots].sort((a, b) => ((b.result && b.result.median) || -1) - ((a.result && a.result.median) || -1));
+
+    const cell = (text, extra = '') => el('td', { textContent: text, style: `padding:6px 8px; ${extra}` });
+    // The item name opens the trade search in a new tab (ninja's own link, rebuilt from the saved query).
+    const nameCell = (slot) => el('td', { style: 'padding:6px 8px;' }, el('a', {
+        textContent: slot.label,
+        href: `${TRADE_LINK_PREFIX}${encodeURIComponent(slot.league)}?q=${encodeURIComponent(JSON.stringify(slot.query))}`,
+        target: '_blank',
+        rel: 'noopener',
+        title: 'Open this search on the trade site',
+        style: 'color:inherit; text-decoration:underline dotted;',
+    }));
+    const table = el('table', { style: 'width:100%; border-collapse:collapse; font-size:15px;' });
+    table.append(el('tr', { style: 'color:#9ca3af; text-align:left;' },
+        ...['Item', 'Median', 'Lowest', 'Listings', 'Share'].map((t) => el('th', { textContent: t, style: 'padding:6px 8px;' }))));
+    for (const slot of sorted) {
+        const r = slot.result;
+        let median = '-';
+        let lowest = '-';
+        let count = '-';
+        let share = '-';
+        let color = '#e1e7ec';
+        if (r && r.error) { median = r.error; color = '#ef4444'; }
+        else if (r && r.median == null) { median = 'too narrow'; count = '0'; color = '#f59e0b'; }
+        else if (r) {
+            median = fmtPrice(r.median);
+            lowest = fmtPrice(r.lowest);
+            count = `${r.used}/${r.total}`;
+            share = totalMedian ? `${Math.round((r.median / totalMedian) * 100)}%` : '-';
+        }
+        table.append(el('tr', { style: `color:${color}; border-top:1px solid #1f2937;` },
+            nameCell(slot), cell(median, 'white-space:nowrap;'), cell(lowest, 'white-space:nowrap;'), cell(count), cell(share)));
+    }
+    if (priced.length) {
+        const style = 'color:#f59e0b; font-weight:bold; border-top:1px solid #374151;';
+        table.append(el('tr', { style },
+            cell(`Total (${priced.length}/${slots.length} priced)`),
+            cell(fmtPrice(totalMedian), 'white-space:nowrap;'),
+            cell(fmtPrice(totalLowest), 'white-space:nowrap;'),
+            cell(''), cell('')));
+    }
+    ui.table.append(table);
+}
+
+// ── collecting: intercept ninja's "Search on Trade" links ───────────
+const TRADE_LINK = `a[href^="${TRADE_LINK_PREFIX}"]`;
+
+const slotButtons = () => [...document.querySelectorAll('button[title="Search on Trade"]')]
+    .filter((b) => !b.closest('[role="dialog"]'));
+
+// The window this script opened for the current slot. It carries a marker, so other
+// windows (a gem's, the consent dialog) are never mistaken for it. Before the marker
+// is set, or when collecting is over, the first window with a trade link is used.
+const itemDialog = () => {
+    const marked = document.querySelector('[role="dialog"][data-nbp-slot]');
+    if (marked) return marked;
+    const link = document.querySelector(TRADE_LINK);
+    return link && link.closest('[role="dialog"]');
+};
+
+function closeModal() {
+    const dialog = itemDialog();
+    const closeBtn = dialog && [...dialog.querySelectorAll('button')]
+        .find((b) => /^close$/i.test((b.getAttribute('aria-label') || b.title || b.textContent).trim()));
+    if (closeBtn) closeBtn.click();
+}
+
+function modalLabel(link, index) {
+    const dialog = link.closest('[role="dialog"]') || link.closest('div');
+    const heading = dialog && dialog.querySelector('h1, h2, h3, h4');
+    const text = ((heading && heading.textContent) || '').trim().replace(/\s+/g, ' ');
+    return text ? text.slice(0, 60) : `Slot ${index + 1}`;
+}
+
+// The item's own link is the first one with a text. The gems socketed in the item
+// have links in the same window, but those only show an icon.
+function itemLink(dialog) {
+    const links = [...dialog.querySelectorAll(TRADE_LINK)];
+    return links.find((l) => l.textContent.trim()) || links[0] || null;
+}
+
+const ADD_LABEL = 'Add to list ';
+const LINK_FONT_SIZE = '14px';
+
+function relabelLink(link) {
+    const text = link.firstChild;
+    if (text && text.nodeType === Node.TEXT_NODE && text.nodeValue !== ADD_LABEL) {
+        link.dataset.nbpOrig = text.nodeValue;
+        text.nodeValue = ADD_LABEL;
+    }
+    link.style.fontSize = LINK_FONT_SIZE;
+    // It only adds to our list now, so drop the "opens a link" look: no arrow, no hover underline.
+    const arrow = link.querySelector('svg');
+    if (arrow) arrow.style.display = 'none';
+    link.style.setProperty('text-decoration', 'none', 'important');
+}
+
+function restoreLinks() {
+    for (const link of document.querySelectorAll('a[data-nbp-orig]')) {
+        const text = link.firstChild;
+        if (text && text.nodeType === Node.TEXT_NODE) text.nodeValue = link.dataset.nbpOrig;
+        link.style.fontSize = '';
+        link.style.removeProperty('text-decoration');
+        const arrow = link.querySelector('svg');
+        if (arrow) arrow.style.display = '';
+        delete link.dataset.nbpOrig;
+    }
+}
+
+// Runs every 300 ms while the page is open. While collecting it
+//  - marks the window that opened for the current slot,
+//  - renames ninja's "Search on Trade" pill to "Add to list", and
+//  - puts Skip / Finish next to it, built with ninja's own button style (same look and hover).
+// They live inside the item window: a click outside it would only close the window.
+function ensureOverlayBar() {
+    if (!collecting) restoreLinks();
+    const existing = document.getElementById('nbp-overlay-bar');
+    if (collecting && awaitingDialog) {
+        const fresh = [...document.querySelectorAll(TRADE_LINK)]
+            .map((link) => link.closest('[role="dialog"]'))
+            .find((dialog) => dialog && !dialog.hasAttribute('data-nbp-slot'));
+        if (fresh) {
+            fresh.setAttribute('data-nbp-slot', String(collectIndex));
+            awaitingDialog = false;
+        }
+    }
+    const dialog = collecting ? document.querySelector('[role="dialog"][data-nbp-slot]') : null;
+    const link = dialog && itemLink(dialog);
+    if (!link) { if (existing) existing.remove(); return; }
+    relabelLink(link);
+    if (existing && link.parentElement.contains(existing)) return;
+    if (existing) existing.remove();
+
+    const pill = (text, onClick) => {
+        const button = el('button', { className: 'button', textContent: text, onclick: onClick });
+        button.dataset.variant = link.dataset.variant || 'round';
+        button.dataset.size = link.dataset.size || 'small';
+        button.style.fontSize = LINK_FONT_SIZE;
+        return button;
+    };
+    // display:contents lets the pills sit in ninja's flex row like direct children.
+    link.after(el('span', { id: 'nbp-overlay-bar', style: 'display:contents;' },
+        pill('Skip', skipSlot), pill('Finish', () => finishCollect())));
+}
+
+function onLinkClick(event) {
+    if (!collecting) return;
+    const link = event.target.closest && event.target.closest(TRADE_LINK);
+    if (!link || link.closest('#nbp-panel')) return;
+    // Only the window opened for the current slot counts; gem windows etc. keep their normal behaviour.
+    const dialog = link.closest('[role="dialog"]');
+    if (!dialog || dialog.getAttribute('data-nbp-slot') !== String(collectIndex)) return;
+    if (link !== itemLink(dialog)) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    let url;
+    let query;
+    try {
+        url = new URL(link.href);
+        query = JSON.parse(url.searchParams.get('q'));
+    } catch (e) {
+        log(`Could not read the query from the link: ${e.message}`, 'error');
+        return;
+    }
+    const league = decodeURIComponent(url.pathname.slice('/trade/search/'.length)).split('/')[0];
+    const label = modalLabel(link, collectIndex);
+    slots = slots.filter((s) => s.index !== collectIndex);
+    slots.push({ index: collectIndex, label, league, query, result: null });
+    slots.sort((a, b) => a.index - b.index);
+    resumeIndex = collectIndex + 1;
+    saveState();
+    renderTable();
+    log(`Saved query ${slots.length}: ${label}`);
+    if (!rates.divine) refreshRates(league);
+    closeModal();
+    setTimeout(nextSlot, 400);
+}
+
+function startCollect() {
+    const total = slotButtons().length;
+    if (!total) {
+        log('No item slots found on this page.', 'error');
+        return;
+    }
+    if (resumeIndex >= total) {
+        log('All slots are done. Press CLEAR to start over.', 'warn');
+        return;
+    }
+    collecting = true;
+    collectIndex = resumeIndex - 1;
+    setStatus('COLLECTING', '#10b981', '#fff');
+    syncButtons();
+    renderTable();
+    log(resumeIndex
+        ? `Continuing at slot ${resumeIndex + 1} of ${total}.`
+        : 'Collecting: pick the mods, then click "Trade" in the item window (or Skip).');
+    nextSlot();
+}
+
+function skipSlot() {
+    if (!collecting) return;
+    resumeIndex = collectIndex + 1;
+    saveState();
+    closeModal();
+    setTimeout(nextSlot, 300);
+}
+
+function nextSlot() {
+    if (!collecting) return;
+    collectIndex++;
+    const buttons = slotButtons();
+    if (collectIndex >= buttons.length) {
+        resumeIndex = buttons.length;
+        saveState();
+        return finishCollect();
+    }
+    resumeIndex = collectIndex;
+    saveState();
+    awaitingDialog = true;
+    buttons[collectIndex].click();
+}
+
+// `silent` is for CLEAR, which prints its own message.
+function finishCollect(silent = false) {
+    if (!collecting) return;
+    collecting = false;
+    awaitingDialog = false;
+    closeModal();
+    ensureOverlayBar();
+    setStatus('IDLE');
+    syncButtons();
+    if (!silent) log(`Collected ${slots.length} queries. Press PRICE ALL to run them.`);
+}
+
+// ── currency rates (poe.ninja economy) ──────────────────────────────
+// poe.ninja's currency rows use the same short codes as the trade site's listings
+// (chaos, divine, mirror, ...), so no mapping table is needed.
+async function refreshRates(league) {
+    const saved = readJson(ratesKey(league));
+    if (saved && Date.now() - saved.at < RATES_MAX_AGE_MS) {
+        rates = saved.rates;
+        ratesAt = saved.at;
+        renderRateLine();
+        return true;
+    }
+    try {
+        const res = await fetch(`${RATES_URL}?league=${encodeURIComponent(league)}&type=Currency`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const payload = await res.json();
+        const table = { chaos: 1 };
+        for (const row of payload.lines || []) {
+            if (row.id && row.primaryValue > 0) table[String(row.id).toLowerCase()] = row.primaryValue;
+        }
+        if (!(table.divine > 0)) throw new Error('no divine rate in the answer');
+        rates = table;
+        ratesAt = Date.now();
+        GM_setValue(ratesKey(league), JSON.stringify({ at: ratesAt, rates }));
+        renderRateLine();
+        log(`Rates loaded: 1 div = ${Math.round(table.divine)} chaos.`);
+        return true;
+    } catch (e) {
+        if (saved) {
+            rates = saved.rates;
+            ratesAt = saved.at;
+            renderRateLine();
+            log(`Could not refresh rates (${e.message}), using older ones.`, 'warn');
+            return true;
+        }
+        log(`Could not load currency rates: ${e.message}`, 'error');
+        return false;
+    }
+}
+
+// ── trade requests: spacing and rate-limit budget ───────────────────
+// Logic follows the Trend Catcher's demand.py: read the limit headers, keep our own
+// send history per endpoint, wait until every window has room, and back off on 429.
+const budget = {};     // bucket -> { windows, blockedUntil, sent }
+let lastSentAt = 0;
+
+const bucketOf = (url) => (url.includes('/api/trade/search') ? 'search' : 'fetch');
+const budgetOf = (bucket) => (budget[bucket] ||= { windows: [], blockedUntil: 0, sent: [] });
+
+// Pairs "max:period:penalty" with "used:period:restricted" by period, not by position.
+function parseRateRules(limits, state) {
+    const triples = (text) => (text || '').split(',')
+        .map((chunk) => chunk.split(':').map(Number))
+        .filter((p) => p.length >= 3 && p.every((n) => Number.isFinite(n)));
+    const caps = new Map(triples(limits).map(([max, period]) => [period, max]));
+    return triples(state)
+        .filter(([, period]) => caps.get(period) > 0)
+        .map(([used, period, restricted]) => ({ used, cap: caps.get(period), period, restricted }));
+}
+
+function noteResponse(url, res) {
+    const entry = budgetOf(bucketOf(url));
+    const windows = [
+        ...parseRateRules(res.headers['x-rate-limit-ip'], res.headers['x-rate-limit-ip-state']),
+        ...parseRateRules(res.headers['x-rate-limit-account'], res.headers['x-rate-limit-account-state']),
+    ];
+    if (windows.length) entry.windows = windows;
+    if (res.status === 429) {
+        const retry = Number(res.headers['retry-after']);
+        entry.blockedUntil = Date.now() + (Number.isFinite(retry) ? retry : 60) * 1000;
+    }
+}
+
+// Seconds to wait until our own oldest send in the window ages out.
+function windowWait(recent, threshold, period, now) {
+    if (recent.length < threshold) return 0;
+    const index = Math.min(Math.max(0, recent.length - threshold), recent.length - 1);
+    return Math.max(0, (recent[index] + period * 1000 - now) / 1000);
+}
+
+// Returns { wait, long } in seconds; `long` covers the 6h window.
+function budgetWait(bucket) {
+    const entry = budgetOf(bucket);
+    const now = Date.now();
+    let wait = Math.max(0, (entry.blockedUntil - now) / 1000);
+    let long = 0;
+    for (const w of entry.windows) {
+        if (w.restricted) { wait = Math.max(wait, w.restricted); continue; }
+        const recent = entry.sent.filter((t) => now - t < w.period * 1000).sort((a, b) => a - b);
+        // A user-triggered run may use the window up to its edge, never past it.
+        const need = windowWait(recent, w.cap - 1, w.period, now);
+        if (w.period >= LONG_WINDOW_S) long = Math.max(long, need);
+        else wait = Math.max(wait, need);
+    }
+    return { wait, long };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function gmRequest(options) {
+    return new Promise((resolve, reject) => {
+        GM_xmlhttpRequest({
+            ...options,
+            timeout: 20000,
+            onload: (res) => {
+                const headers = {};
+                for (const line of (res.responseHeaders || '').split(/\r?\n/)) {
+                    const at = line.indexOf(':');
+                    if (at > 0) headers[line.slice(0, at).trim().toLowerCase()] = line.slice(at + 1).trim();
+                }
+                resolve({ status: res.status, headers, text: res.responseText });
+            },
+            onerror: () => reject(new Error('network error')),
+            ontimeout: () => reject(new Error('timeout')),
+        });
+    });
+}
+
+// One trade request: waits for the budget, keeps the minimum gap, records the answer.
+async function tradeRequest(options) {
+    const bucket = bucketOf(options.url);
+    for (;;) {
+        const { wait, long } = budgetWait(bucket);
+        const delay = Math.max(wait, long);
+        if (delay > MAX_WAIT_S || long > 0) {
+            throw new Error(`rate limit reached, try again in ${Math.round(delay)}s`);
+        }
+        const gap = Math.max(0, lastSentAt + MIN_GAP_MS - Date.now());
+        const pause = Math.max(delay * 1000, gap);
+        if (pause <= 0) break;
+        if (delay > 0) log(`Trade budget low, waiting ${Math.ceil(delay)}s.`, 'warn');
+        await sleep(pause);
+        if (stopRequested) throw new Error('stopped');
+    }
+    lastSentAt = Date.now();
+    budgetOf(bucket).sent.push(lastSentAt);
+    const res = await gmRequest(options);
+    noteResponse(options.url, res);
+    return res;
+}
+
+function errorText(res) {
+    try {
+        const body = JSON.parse(res.text);
+        return (body.error && body.error.message) || `HTTP ${res.status}`;
+    } catch (e) {
+        return `HTTP ${res.status}`;
+    }
+}
+
+// ── pricing ─────────────────────────────────────────────────────────
+function listingChaos(entry) {
+    const price = (entry && entry.listing && entry.listing.price) || {};
+    const rate = rates[String(price.currency || '').toLowerCase()];
+    if (!(price.amount > 0) || !(rate > 0)) return null;
+    return price.amount * rate;
+}
+
+// Median of the cheapest PRICE_SAMPLE prices, so a single price fixer cannot drag the total down.
+// `lowest` is the single cheapest listing, the absolute floor.
+function cheapestMedian(values) {
+    const usable = values.filter((v) => v != null && v > 0).sort((a, b) => a - b).slice(0, PRICE_SAMPLE);
+    if (!usable.length) return { median: null, lowest: null, used: 0 };
+    const mid = Math.floor(usable.length / 2);
+    const median = usable.length % 2 ? usable[mid] : (usable[mid - 1] + usable[mid]) / 2;
+    return { median, lowest: usable[0], used: usable.length };
+}
+
+async function priceSlot(slot) {
+    const search = await tradeRequest({
+        method: 'POST',
+        url: `${TRADE_API}/search/${encodeURIComponent(slot.league)}`,
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        data: JSON.stringify({ query: slot.query.query, sort: slot.query.sort || { price: 'asc' } }),
+    });
+    if (search.status !== 200) return { error: errorText(search) };
+    const found = JSON.parse(search.text);
+    const ids = (found.result || []).slice(0, PRICE_SAMPLE);
+    if (!ids.length) return { median: null, lowest: null, used: 0, total: found.total || 0 };
+
+    const fetched = await tradeRequest({
+        method: 'GET',
+        url: `${TRADE_API}/fetch/${ids.join(',')}?query=${found.id}`,
+        headers: { Accept: 'application/json' },
+    });
+    if (fetched.status !== 200) return { error: errorText(fetched) };
+    const entries = JSON.parse(fetched.text).result || [];
+    return { ...cheapestMedian(entries.map(listingChaos)), total: found.total || ids.length };
+}
+
+async function runAll() {
+    if (running || collecting) return;
+    if (!slots.length) { log('Nothing to price. Collect queries first.', 'warn'); return; }
+    if (!(await refreshRates(slots[0].league))) return;
+    running = true;
+    stopRequested = false;
+    setStatus('RUNNING', '#3b82f6', '#fff');
+    syncButtons();
+    renderTable();
+    log(`Pricing ${slots.length} items (about ${slots.length * 2} requests).`);
+    try {
+        for (const slot of slots) {
+            if (stopRequested) break;
+            try {
+                slot.result = await priceSlot(slot);
+                slot.result.at = Date.now();
+                const r = slot.result;
+                log(`${slot.label}: ${r.error || (r.median == null ? 'no listings, query too narrow' : `${fmtPrice(r.median)} (lowest ${fmtPrice(r.lowest)})`)}`,
+                    r.error ? 'error' : 'info');
+            } catch (e) {
+                if (e.message === 'stopped') break;
+                slot.result = { error: e.message };
+                log(`${slot.label}: ${e.message}`, 'error');
+                if (e.message.startsWith('rate limit')) break;
+            }
+            saveState();
+            renderTable();
+        }
+    } finally {
+        running = false;
+        setStatus('IDLE');
+        syncButtons();
+        renderTable();
+        log(stopRequested ? 'Stopped.' : 'Run finished.');
+    }
+}
+
+// ── boot ────────────────────────────────────────────────────────────
+function init() {
+    buildUi();
+    loadState();
+    renderTable();
+    renderRateLine();
+    syncButtons();
+    if (slots.length) refreshRates(slots[0].league);
+    document.addEventListener('click', onLinkClick, true);
+    setInterval(ensureOverlayBar, 300);
+
+    // ninja is a single page app: reload the saved queries when the build changes.
+    let lastPath = location.pathname;
+    setInterval(() => {
+        if (location.pathname === lastPath) return;
+        lastPath = location.pathname;
+        if (running || collecting) return;
+        loadState();
+        renderTable();
+        renderRateLine();
+        if (slots.length) refreshRates(slots[0].league);
+    }, 1000);
+    log('Ready.');
+}
+
+init();
+})();
