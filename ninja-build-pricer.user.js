@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.8.2
+// @version      0.8.3
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -129,8 +129,18 @@ function buildUi() {
         el('div', { textContent: 'What to collect:', style: 'color:#9ca3af; font-size:14px; font-weight:bold;' }),
         ui.filterRow);
     ui.rateLine = el('div', { style: 'color:#9ca3af; font-size:14px;' });
+    ui.gemNote = el('div', {
+        textContent: 'Gem prices come from poe.ninja (one price per gem, no lowest); the totals use them for both columns.',
+        style: 'color:#6b7280; font-size:13px; display:none;',
+    });
+    ui.rateBlock = el('div', { style: 'display:flex; flex-direction:column; gap:4px;' }, ui.rateLine, ui.gemNote);
     ui.table = el('div', { style: 'overflow-y:auto; flex:1; min-height:140px; background:#090a0f; border:1px solid #1f2937; border-radius:6px;' });
-    ui.log = el('div', { style: 'height:120px; overflow-y:auto; background:#090a0f; border:1px solid #1f2937; border-radius:6px; padding:8px; font:14px monospace;' });
+    // A bar between the list and the log: drag it to give one of them more room.
+    ui.splitter = el('div', {
+        title: 'Drag to resize the list and the log',
+        style: 'flex:none; height:12px; margin:-12px 0; cursor:ns-resize; display:flex; align-items:center; justify-content:center;',
+    }, el('div', { style: 'width:56px; height:4px; border-radius:2px; background:#374151;' }));
+    ui.log = el('div', { style: 'flex:none; height:120px; overflow-y:auto; background:#090a0f; border:1px solid #1f2937; border-radius:6px; padding:8px; font:14px monospace;' });
 
     ui.panel = el('div', {
         id: 'nbp-panel',
@@ -139,13 +149,14 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.8.2', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.8.3', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
             ui.filterBlock,
-            ui.rateLine,
+            ui.rateBlock,
             ui.table,
+            ui.splitter,
             ui.log));
 
     ui.grip = el('div', {
@@ -157,6 +168,8 @@ function buildUi() {
     document.body.append(ui.toggle, ui.panel);
     restorePanelSize();
     ui.grip.onpointerdown = startResize;
+    ui.splitter.onpointerdown = startLogResize;
+    restoreLogHeight();
     ui.toggle.onclick = () => {
         ui.panel.style.display = ui.panel.style.display === 'none' ? 'flex' : 'none';
     };
@@ -187,6 +200,30 @@ function restorePanelSize() {
     if (!size) return;
     ui.panel.style.width = `${clamp(size.width, PANEL_MIN.width, window.innerWidth - 20)}px`;
     ui.panel.style.height = `${clamp(size.height, PANEL_MIN.height, window.innerHeight - 100)}px`;
+}
+
+const LOG_MIN = 60;
+
+function restoreLogHeight() {
+    const height = readJson('nbp:logHeight');
+    if (height) ui.log.style.height = `${clamp(height, LOG_MIN, Math.max(LOG_MIN, ui.panel.offsetHeight - 260))}px`;
+}
+
+function startLogResize(event) {
+    event.preventDefault();
+    ui.splitter.setPointerCapture(event.pointerId);
+    const start = { y: event.clientY, height: ui.log.offsetHeight };
+    const move = (e) => {
+        // dragging up gives the log more room, dragging down gives the list more
+        ui.log.style.height = `${clamp(start.height + start.y - e.clientY, LOG_MIN, Math.max(LOG_MIN, ui.panel.offsetHeight - 260))}px`;
+    };
+    const stop = () => {
+        ui.splitter.removeEventListener('pointermove', move);
+        ui.splitter.removeEventListener('pointerup', stop);
+        GM_setValue('nbp:logHeight', JSON.stringify(ui.log.offsetHeight));
+    };
+    ui.splitter.addEventListener('pointermove', move);
+    ui.splitter.addEventListener('pointerup', stop);
 }
 
 function startResize(event) {
@@ -274,6 +311,7 @@ const slotCategory = (slot) => slot.category
 
 function renderTable() {
     ui.table.textContent = '';
+    ui.gemNote.style.display = 'none';
     if (!slots.length && !gems.length) {
         const gemsOnly = filter.gems && !filter.gear && !filter.tree && !filter.flasks;
         ui.table.append(el('div', {
@@ -360,12 +398,7 @@ function renderTable() {
             cell(''), cell('')));
     }
     ui.table.append(table);
-    if (filter.gems && gemsPriced().length) {
-        ui.table.append(el('div', {
-            textContent: 'Gem prices come from poe.ninja (one price per gem, no lowest); the totals use them for both columns.',
-            style: 'padding:6px 8px; color:#6b7280; font-size:13px;',
-        }));
-    }
+    if (filter.gems && gemsPriced().length) ui.gemNote.style.display = '';
 }
 
 // The gems of the build as one group that unfolds into the single gems.
