@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.1
+// @version      1.1.1
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -9,6 +9,7 @@
 // @downloadURL  https://gitea.com/Rando/ninja-build-pricer/raw/branch/main/ninja-build-pricer.user.js
 // @updateURL    https://gitea.com/Rando/ninja-build-pricer/raw/branch/main/ninja-build-pricer.user.js
 // @match        https://poe.ninja/poe1/builds/*
+// @match        https://poe.ninja/poe2/builds/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -19,11 +20,37 @@
 'use strict';
 
 // ── constants ───────────────────────────────────────────────────────
-const TRADE_LINK_PREFIX = 'https://www.pathofexile.com/trade/search/';
-const TRADE_API = 'https://www.pathofexile.com/api/trade';
-const RATES_URL = 'https://poe.ninja/poe1/api/economy/exchange/current/overview';
-const GEMS_URL = 'https://poe.ninja/poe1/api/economy/stash/current/item/overview';
-const LEAGUES_URL = 'https://poe.ninja/poe1/api/economy/leagues';
+// PoE 1 and PoE 2 differ in a few places: the trade site, ninja's economy and the small currency.
+// Prices are handled in the game's small unit (chaos in PoE 1, exalted in PoE 2) and shown in div from
+// one divine upwards.
+const GAME = location.pathname.startsWith('/poe2/') ? 'poe2' : 'poe1';
+const GAMES = {
+    poe1: {
+        ninja: 'https://poe.ninja/poe1/api/economy',
+        tradeLinkPrefix: 'https://www.pathofexile.com/trade/search/',
+        tradeApi: 'https://www.pathofexile.com/api/trade',
+        searchPath: (league) => `/search/${encodeURIComponent(league)}`,
+        fetchQuery: (id) => `?query=${id}`,
+        unit: 'chaos',
+        unitShort: 'c',
+    },
+    poe2: {
+        ninja: 'https://poe.ninja/poe2/api/economy',
+        tradeLinkPrefix: 'https://www.pathofexile.com/trade2/search/',
+        tradeApi: 'https://www.pathofexile.com/api/trade2',
+        searchPath: (league) => `/search/poe2/${encodeURIComponent(league)}`,
+        fetchQuery: (id) => `?query=${id}&realm=poe2`,
+        unit: 'exalted',
+        unitShort: 'ex',
+    },
+};
+const CFG = GAMES[GAME];
+const TRADE_LINK_PREFIX = CFG.tradeLinkPrefix;
+const TRADE_API = CFG.tradeApi;
+const RATES_URL = `${CFG.ninja}/exchange/current/overview`;
+const GEMS_URL = `${CFG.ninja}/stash/current/item/overview`; // PoE 1 only, PoE 2 gems follow later
+const LEAGUES_URL = `${CFG.ninja}/leagues`;
+const GEMS_SUPPORTED = GAME === 'poe1';
 const RATES_MAX_AGE_MS = 30 * 60 * 1000;
 const MIN_GAP_MS = 3000;       // minimum spacing between any two trade requests
 const PRICE_SAMPLE = 10;       // the fetch endpoint returns at most 10 listings per call
@@ -56,7 +83,7 @@ let running = false;
 let stopRequested = false;
 
 const storeKey = () => `nbp:${location.pathname}`;
-const ratesKey = (league) => `nbp:rates:${league}`;
+const ratesKey = (league) => `nbp:rates:${GAME}:${league}`;
 
 function readJson(key) {
     try {
@@ -185,7 +212,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.1.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -331,7 +358,7 @@ function renderRateLine() {
     const d = new Date(ratesAt);
     const pad = (n) => String(n).padStart(2, '0');
     const when = `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    ui.rateLine.textContent = `1 div = ${Math.round(rates.divine).toLocaleString('en-US')} chaos (last fetched ${when})`;
+    ui.rateLine.textContent = `1 div = ${Math.round(rates.divine).toLocaleString('en-US')} ${CFG.unit} (last fetched ${when})`;
 }
 
 function log(message, level = 'info') {
@@ -375,13 +402,13 @@ function setEnabled(button, enabled) {
 }
 
 // Divine from one divine's worth of chaos upwards (mirrors included), chaos below that.
-function fmtPrice(chaos) {
-    if (chaos == null) return '-';
-    if (rates.divine && chaos >= rates.divine) {
-        return `${(chaos / rates.divine).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} div`;
+function fmtPrice(units) {
+    if (units == null) return '-';
+    if (rates.divine && units >= rates.divine) {
+        return `${(units / rates.divine).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} div`;
     }
-    if (chaos < 1) return '<1 c';
-    return `${Math.round(chaos).toLocaleString('en-US')} c`;
+    if (units < 1) return `<1 ${CFG.unitShort}`;
+    return `${Math.round(units).toLocaleString('en-US')} ${CFG.unitShort}`;
 }
 
 // A list entry counts (for pricing and the sums) while its box is ticked. Items carry the flag
@@ -414,7 +441,7 @@ function removeSlot(slot) {
 
 function renderTable() {
     ui.table.textContent = '';
-    ui.gemNote.style.display = filter.gems ? '' : 'none'; // shown whenever the Gems box is ticked
+    ui.gemNote.style.display = filter.gems && GEMS_SUPPORTED ? '' : 'none'; // shown whenever the Gems box is ticked
     if (!slots.length && !gems.length) {
         const gemsOnly = filter.gems && !filter.gear && !filter.tree && !filter.flasks;
         ui.table.append(el('div', {
@@ -595,7 +622,7 @@ function preCategory(button) {
     if (!button) return null;
     if (/jewel|^other$/i.test(sectionHeading(button))) return 'tree';
     const area = slotArea(button);
-    if (/^flasks?$/i.test(area)) return 'flasks';
+    if (/flask/i.test(area)) return 'flasks'; // PoE 1: Flasks, PoE 2: LifeFlask and ManaFlask
     return area ? 'gear' : null;
 }
 
@@ -861,7 +888,8 @@ function saveSlot(dialog, link) {
         log(`Could not read the query from the link: ${e.message}`, 'error');
         return false;
     }
-    const league = decodeURIComponent(url.pathname.slice('/trade/search/'.length)).split('/')[0];
+    const parts = decodeURIComponent(url.pathname.slice(new URL(TRADE_LINK_PREFIX).pathname.length)).split('/');
+    const league = parts[0] === 'poe2' ? parts[1] : parts[0];
     const label = modalLabel(link, collectIndex);
     slots = slots.filter((s) => s.index !== collectIndex);
     slots.push({ index: collectIndex, label, league, query, category: cats[collectIndex] || categoryOfDialog(dialog, link), result: null });
@@ -1040,16 +1068,22 @@ async function refreshRates(league) {
         const res = await fetch(`${RATES_URL}?league=${encodeURIComponent(league)}&type=Currency`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const payload = await res.json();
-        const table = { chaos: 1 };
+        const raw = {};
         for (const row of payload.lines || []) {
-            if (row.id && row.primaryValue > 0) table[String(row.id).toLowerCase()] = row.primaryValue;
+            if (row.id && row.primaryValue > 0) raw[String(row.id).toLowerCase()] = row.primaryValue;
         }
+        // PoE 1 values are given in chaos already; PoE 2 values are in divine, so they are divided by the
+        // exalted value to get everything into the small unit.
+        const base = GAME === 'poe2' ? raw.exalted : 1;
+        if (!(base > 0)) throw new Error(`no ${CFG.unit} rate in the answer`);
+        const table = { [CFG.unit]: 1 };
+        for (const [id, value] of Object.entries(raw)) table[id] = value / base;
         if (!(table.divine > 0)) throw new Error('no divine rate in the answer');
         rates = table;
         ratesAt = Date.now();
         GM_setValue(ratesKey(league), JSON.stringify({ at: ratesAt, rates }));
         renderRateLine();
-        log(`Rates loaded: 1 div = ${Math.round(table.divine)} chaos.`);
+        log(`Rates loaded: 1 div = ${Math.round(table.divine)} ${CFG.unit}.`);
         return true;
     } catch (e) {
         if (saved) {
@@ -1070,7 +1104,7 @@ async function refreshRates(league) {
 const budget = {};     // bucket -> { windows, blockedUntil, sent }
 let lastSentAt = 0;
 
-const bucketOf = (url) => (url.includes('/api/trade/search') ? 'search' : 'fetch');
+const bucketOf = (url) => (url.includes('/search/') ? 'search' : 'fetch');
 const budgetOf = (bucket) => (budget[bucket] ||= { windows: [], blockedUntil: 0, sent: [] });
 
 // Pairs "max:period:penalty" with "used:period:restricted" by period, not by position.
@@ -1209,7 +1243,7 @@ function cheapestMedian(values) {
 async function priceSlot(slot) {
     const search = await tradeRequest({
         method: 'POST',
-        url: `${TRADE_API}/search/${encodeURIComponent(slot.league)}`,
+        url: `${TRADE_API}${CFG.searchPath(slot.league)}`,
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         data: JSON.stringify({ query: slot.query.query, sort: slot.query.sort || { price: 'asc' } }),
     });
@@ -1220,7 +1254,7 @@ async function priceSlot(slot) {
 
     const fetched = await tradeRequest({
         method: 'GET',
-        url: `${TRADE_API}/fetch/${ids.join(',')}?query=${found.id}`,
+        url: `${TRADE_API}/fetch/${ids.join(',')}${CFG.fetchQuery(found.id)}`,
         headers: { Accept: 'application/json' },
     });
     if (fetched.status !== 200) return { error: errorText(fetched) };
@@ -1346,7 +1380,7 @@ async function runAll() {
     // ticked categories and ticked entries only, category by category in the order of the panel
     const items = slots.filter((s) => filter[slotCategory(s)] && slotOn(s))
         .sort((a, b) => ((COLLECT_ORDER[slotCategory(a)] ?? 0) - (COLLECT_ORDER[slotCategory(b)] ?? 0)) || a.index - b.index);
-    if (!items.length && !filter.gems) {
+    if (!items.length && !(filter.gems && GEMS_SUPPORTED)) {
         log(slots.length ? 'Nothing to price: no ticked item in the list.' : 'Nothing to price. Collect queries first.', 'warn');
         return;
     }
@@ -1358,9 +1392,11 @@ async function runAll() {
     setStatus('RUNNING', '#3b82f6', '#fff');
     syncButtons();
     renderTable();
-    log(`Pricing ${[items.length ? `${items.length} items (about ${items.length * 2} requests)` : '', filter.gems ? 'the gems' : ''].filter(Boolean).join(' and ')}.`);
+    const withGems = filter.gems && GEMS_SUPPORTED;
+    if (filter.gems && !GEMS_SUPPORTED) log('Gems are not priced on PoE 2 yet.', 'warn');
+    log(`Pricing ${[items.length ? `${items.length} items (about ${items.length * 2} requests)` : '', withGems ? 'the gems' : ''].filter(Boolean).join(' and ')}.`);
     try {
-        if (filter.gems) {
+        if (withGems) {
             await readGems();
             await priceGems(league);
         }
