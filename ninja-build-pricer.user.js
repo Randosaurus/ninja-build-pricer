@@ -803,7 +803,8 @@ async function readGems() {
     let guessed = 0;
     for (const row of rows) {
         if (stopRequested) return;
-        const name = row.children[1].textContent.trim();
+        // ninja adds notes in brackets to some rows, e.g. "Cast when Damage Taken Support (trigger)".
+        const name = row.children[1].textContent.replace(/\s*\([^)]*\)\s*$/, '').trim();
         const [level, quality = 0] = row.children[2].textContent.trim().split('/').map(Number);
         let corrupted = await gemTooltipCorrupted(row, name);
         if (corrupted === null) {
