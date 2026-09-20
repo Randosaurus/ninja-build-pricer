@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.10.2
+// @version      0.10.1
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -153,7 +153,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.10.2', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.10.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -338,20 +338,6 @@ function removeSlot(slot) {
     log(`Removed from the list: ${slot.label}`, 'warn');
 }
 
-// The remove button of a whole category: every entry of it goes, unticked ones too, and all their slots
-// are marked as skipped so COLLECT ALL does not bring them back. Asks first, it can wipe hand-picked queries.
-function removeCategory(title, list) {
-    if (running || !list.length) return;
-    if (!confirm(`Remove all ${list.length} ${title} entries from the list?`)) return;
-    slots = slots.filter((s) => !list.includes(s));
-    for (const s of list) {
-        if (!skipped.includes(s.index)) skipped.push(s.index);
-    }
-    saveState();
-    renderTable();
-    log(`Removed all ${list.length} ${title} entries from the list.`, 'warn');
-}
-
 function renderTable() {
     ui.table.textContent = '';
     ui.gemNote.style.display = 'none';
@@ -404,24 +390,12 @@ function renderTable() {
     table.append(el('tr', { style: 'color:#9ca3af; text-align:left;' },
         ...['Item', 'Median', 'Lowest', 'Listings', 'Share', ''].map((t) => el('th', { textContent: t, style: 'padding:6px 8px;' }))));
 
-    // A group's header row: click to fold. Item groups also get a button that removes the whole group.
-    // Returns whether the group is unfolded.
-    const groupHeader = (cat, title, median, lowest, count, share, onRemove) => {
+    // A group's header row: click to fold. Returns whether the group is unfolded.
+    const groupHeader = (cat, title, median, lowest, count, share) => {
         const open = folds[cat];
-        let last = cell('');
-        if (onRemove) {
-            const x = el('span', { textContent: '✕', title: 'Remove all entries of this category', style: 'cursor:pointer; color:#9ca3af; padding:2px 6px; border-radius:4px;' });
-            x.onmouseenter = () => { x.style.color = '#ef4444'; };
-            x.onmouseleave = () => { x.style.color = '#9ca3af'; };
-            x.onclick = (event) => {
-                event.stopPropagation(); // not a click on the header: do not fold
-                onRemove();
-            };
-            last = el('td', { style: `padding:6px 4px; text-align:center; ${running ? 'pointer-events:none; opacity:.4;' : ''}` }, x);
-        }
         const head = el('tr', { style: 'border-top:1px solid #374151; background:#131722; font-weight:bold; cursor:pointer; user-select:none;' },
             cell(`${open ? '▾' : '▸'} ${title}`), cell(median, 'white-space:nowrap;'), cell(lowest, 'white-space:nowrap;'),
-            cell(count), cell(share), last);
+            cell(count), cell(share), cell(''));
         head.onclick = () => { folds[cat] = !folds[cat]; renderTable(); };
         table.append(head);
         return open;
@@ -440,7 +414,7 @@ function renderTable() {
         const median = sumOf(priced, 'median');
         const open = groupHeader(cat, `${title} (${list.length})`,
             priced.length ? fmtPrice(median) : '-', priced.length ? fmtPrice(sumOf(priced, 'lowest')) : '-',
-            `${priced.length}/${onList.length}`, priced.length ? shareOf(median) : '-', () => removeCategory(title, list));
+            `${priced.length}/${onList.length}`, priced.length ? shareOf(median) : '-');
         if (!open) continue;
         const sorted = [...list].sort((a, b) => ((b.result && b.result.median) || -1) - ((a.result && a.result.median) || -1));
         for (const slot of sorted) {
