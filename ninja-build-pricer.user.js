@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.12.4
+// @version      0.13.0
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -40,6 +40,7 @@ const folds = { gear: true, tree: true, gems: false, flasks: true }; // which gr
 let rates = {};                // currency code -> value in chaos, from poe.ninja's economy
 let ratesAt = 0;               // when `rates` were fetched (ms)
 let collecting = false;
+let collectWaiting = false;    // 1 BY 1 with nothing left to open: waits for the user to click a slot himself
 let collectMode = null;        // 'manual' (COLLECT 1 BY 1: the user picks the mods) or 'all' (COLLECT ALL: ninja's default mods)
 let collectIndex = -1;         // slot button whose item window is being worked on
 let skipped = [];              // slot indices the user skipped; with the saved queries they count as done
@@ -158,7 +159,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.12.4', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.13.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -586,6 +587,7 @@ function categoryOfDialog(dialog, link) {
 
 // A slot of an unticked category is neither opened nor counted as skipped: ticking the box later collects it.
 const isFilteredOut = (index, button) => {
+    if (cats[index] === 'trinket') return true; // recognised once, never opened again
     if (button && /trinket/i.test(slotArea(button))) return true; // never collected
     const cat = cats[index] || preCategory(button);
     return !!cat && !filter[cat];
@@ -754,6 +756,7 @@ function ensureOverlayBar() {
         dialog.dataset.nbpChecked = '1';
         if (isTrinket(dialog, link)) {
             log('Skipped a trinket.', 'warn');
+            cats[collectIndex] = 'trinket';
             skipSlot();
             return;
         }
@@ -868,6 +871,15 @@ function onHotkey(event) {
     setTimeout(nextSlot, 400);
 }
 
+function restorableSlots() {
+    const buttons = slotButtons();
+    return skipped.filter((index) => {
+        if (index >= buttons.length || slots.some((s) => s.index === index) || cats[index] === 'trinket') return false;
+        const cat = cats[index] || preCategory(buttons[index]);
+        return !cat || filter[cat];
+    });
+}
+
 function startCollect(mode = 'manual') {
     if (!filter.gear && !filter.tree && !filter.flasks) {
         log(filter.gems ? 'Gems need no collecting. Press PRICE ALL.' : 'Tick at least one category first.', 'warn');
@@ -878,17 +890,35 @@ function startCollect(mode = 'manual') {
         log('No item slots found on this page.', 'error');
         return;
     }
+    let waiting = false;
     if (nextUnhandled() < 0) {
-        log('All slots of the ticked categories are done. Tick another category or press CLEAR to start over.', 'warn');
-        return;
+        if (mode === 'all') {
+            // Nothing left to open. Skipped or removed slots can be taken back in with the default mods.
+            const back = restorableSlots();
+            const many = back.length > 1;
+            if (back.length && confirm(`${back.length} slot${many ? 's were' : ' was'} skipped or removed. Add ${many ? 'them' : 'it'} with the default mods too?`)) {
+                skipped = skipped.filter((index) => !back.includes(index));
+                saveState();
+            } else {
+                log('All slots of the ticked categories are done. Tick another category or press CLEAR to start over.', 'warn');
+                return;
+            }
+        } else {
+            waiting = true; // 1 BY 1: let the user click the slot he wants to add
+        }
     }
     const done = slots.length + skipped.length;
     collecting = true;
+    collectWaiting = waiting;
     collectMode = mode;
     collectIndex = -1;
     setStatus('COLLECTING', '#10b981', '#fff');
     syncButtons();
     renderTable();
+    if (waiting) {
+        log('Nothing left to collect in the ticked categories. Click a slot on the page to add it yourself, and press FINISH when you are done.');
+        return;
+    }
     if (mode === 'all') {
         log(`Collecting every open slot with ninja's default mods${done ? ` (${done} of ${total} already done)` : ''}...`);
     } else {
@@ -900,7 +930,7 @@ function startCollect(mode = 'manual') {
 }
 
 function skipSlot() {
-    if (!collecting) return;
+    if (!collecting || collectIndex < 0) return;
     if (!skipped.includes(collectIndex)) skipped.push(collectIndex);
     saveState();
     closeModal();
@@ -912,7 +942,7 @@ function skipSlot() {
 function nextSlot() {
     if (!collecting) return;
     const index = nextUnhandled();
-    if (index < 0) return finishCollect();
+    if (index < 0) return collectWaiting ? undefined : finishCollect(); // waiting: the user ends it with FINISH
     collectIndex = index;
     awaitingDialog = true;
     awaitingSince = Date.now();
@@ -924,6 +954,7 @@ function nextSlot() {
 function finishCollect(silent = false) {
     if (!collecting) return;
     collecting = false;
+    collectWaiting = false;
     collectMode = null;
     awaitingDialog = false;
     closeModal();
