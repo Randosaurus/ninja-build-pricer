@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.13.0
+// @version      0.13.1
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -159,7 +159,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.13.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.13.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -900,7 +900,7 @@ function startCollect(mode = 'manual') {
                 skipped = skipped.filter((index) => !back.includes(index));
                 saveState();
             } else {
-                log('All slots of the ticked categories are done. Tick another category or press CLEAR to start over.', 'warn');
+                log('All slots of the ticked categories added. Tick another category or press CLEAR to start over.', 'warn');
                 return;
             }
         } else {
@@ -916,15 +916,15 @@ function startCollect(mode = 'manual') {
     syncButtons();
     renderTable();
     if (waiting) {
-        log('Nothing left to collect in the ticked categories. Click a slot on the page to add it yourself, and press FINISH when you are done.');
+        log('Nothing left to collect in the ticked categories. Click a skipped or removed slot on the page to add it yourself');
         return;
     }
     if (mode === 'all') {
-        log(`Collecting every open slot with ninja's default mods${done ? ` (${done} of ${total} already done)` : ''}...`);
+        log(`Collecting every open slot with default mods${done ? ` (${done} of ${total} already done)` : ''}...`);
     } else {
         log(done
             ? `Continuing with the open slots (${done} of ${total} done).`
-            : 'Collecting: pick the mods, then click "Add to list" in the item window (or Skip). Keys: Numpad + adds, Numpad - skips.');
+            : 'Collecting: pick the mods, then click "Add to list" or "Skip". Hotkeys: Numpad + / Numpad -');
     }
     nextSlot();
 }
