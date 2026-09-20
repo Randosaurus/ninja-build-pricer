@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.1.10
+// @version      1.1.11
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -71,7 +71,7 @@ const folds = { gear: true, tree: true, gems: false, flasks: true }; // which gr
 let rates = {};                // currency code -> value in chaos, from poe.ninja's economy
 let ratesAt = 0;               // when `rates` were fetched (ms)
 let collecting = false;
-let collectWaiting = false;    // 1 BY 1 with nothing left to open: waits for the user to click a slot himself
+let revisit = new Set();       // skipped or removed slots that this run goes through again; they stay skipped until added
 let collectMode = null;        // 'manual' (COLLECT 1 BY 1: the user picks the mods) or 'all' (COLLECT ALL: ninja's default mods)
 let collectIndex = -1;         // slot button whose item window is being worked on
 let skipped = [];              // slot indices the user skipped; with the saved queries they count as done
@@ -211,7 +211,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.1.10', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.1.11', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -599,7 +599,7 @@ const slotButtons = () => [...document.querySelectorAll('button[title="Search on
     .filter((b) => !b.closest('[role="dialog"]'));
 
 // A slot is done once its query is saved or the user skipped it.
-const isHandled = (index) => skipped.includes(index) || slots.some((s) => s.index === index);
+const isHandled = (index) => (skipped.includes(index) && !revisit.has(index)) || slots.some((s) => s.index === index);
 
 // The equipment is a CSS grid whose cells have names (grid-area: Belt, Boots, BodyArmour, Ring, Ring2,
 // Helm, Amulet, Weapon, Offhand, ...); the five flasks share one cell called Flasks. So the category of
@@ -899,6 +899,7 @@ function saveSlot(dialog, link) {
     slots.push({ index: collectIndex, label, league, query, category: cats[collectIndex] || categoryOfDialog(dialog, link), result: null });
     slots.sort((a, b) => a.index - b.index);
     skipped = skipped.filter((i) => i !== collectIndex);
+    revisit.delete(collectIndex);
     saveState();
     renderTable();
     log(`Saved query ${slots.length}: ${label}`);
@@ -947,43 +948,27 @@ function startCollect(mode = 'manual') {
         log('No item slots found on this page.', 'error');
         return;
     }
-    let waiting = false;
+    revisit = new Set();
     if (nextUnhandled() < 0) {
-        if (mode === 'all') {
-            // Nothing left to open. Skipped or removed slots can be taken back in with the default mods.
-            const back = restorableSlots();
-            const many = back.length > 1;
-            if (back.length && confirm(`${back.length} slot${many ? 's were' : ' was'} skipped or removed. Add ${many ? 'them' : 'it'} with the default mods too?`)) {
-                skipped = skipped.filter((index) => !back.includes(index));
-                saveState();
-            } else {
-                log('All slots of the ticked categories added. Tick another category or press CLEAR to start over.', 'warn');
-                return;
-            }
+        // Nothing left to open. Skipped or removed slots can be gone through again: COLLECT ALL asks first,
+        // 1 BY 1 just does it. They stay skipped until they are added.
+        const back = restorableSlots();
+        const many = back.length > 1;
+        const ask = mode === 'all';
+        if (back.length && (!ask || confirm(`${back.length} slot${many ? 's were' : ' was'} skipped or removed. Add ${many ? 'them' : 'it'} with the default mods too?`))) {
+            revisit = new Set(back);
         } else {
-            // 1 BY 1: go through the skipped or removed slots again, one by one. If there are none, wait
-            // for the user to click an item himself.
-            const back = restorableSlots();
-            if (back.length) {
-                skipped = skipped.filter((index) => !back.includes(index));
-                saveState();
-            } else {
-                waiting = true;
-            }
+            log('All slots of the ticked categories added. Tick another category or press CLEAR to start over.', 'warn');
+            return;
         }
     }
-    const done = slots.length + skipped.length;
+    const done = slots.length + skipped.length - revisit.size;
     collecting = true;
-    collectWaiting = waiting;
     collectMode = mode;
     collectIndex = -1;
     setStatus('COLLECTING', '#10b981', '#fff');
     syncButtons();
     renderTable();
-    if (waiting) {
-        log('All slots of the ticked categories added. Click an item on the page to redo its search.');
-        return;
-    }
     if (mode === 'all') {
         log(`Collecting every open slot with default mods${done ? ` (${done} of ${total} already done)` : ''}...`);
     } else {
@@ -996,6 +981,7 @@ function startCollect(mode = 'manual') {
 
 function skipSlot() {
     if (!collecting || collectIndex < 0) return;
+    revisit.delete(collectIndex);
     if (!skipped.includes(collectIndex)) skipped.push(collectIndex);
     saveState();
     closeModal();
@@ -1007,7 +993,7 @@ function skipSlot() {
 function nextSlot() {
     if (!collecting) return;
     const index = nextUnhandled();
-    if (index < 0) return collectWaiting ? undefined : finishCollect(); // waiting: the user ends it with FINISH
+    if (index < 0) return finishCollect();
     collectIndex = index;
     awaitingDialog = true;
     awaitingSince = Date.now();
@@ -1019,7 +1005,7 @@ function nextSlot() {
 function finishCollect(silent = false) {
     if (!collecting) return;
     collecting = false;
-    collectWaiting = false;
+    revisit = new Set();
     collectMode = null;
     awaitingDialog = false;
     closeModal();
