@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.8.1
+// @version      0.8.2
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -139,7 +139,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.8.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.8.2', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
@@ -853,21 +853,35 @@ function windowWait(recent, threshold, period, now) {
     return Math.max(0, (recent[index] + period * 1000 - now) / 1000);
 }
 
-// Returns { wait, long } in seconds; `long` covers the 6h window.
+// Returns { wait, long, reason } in seconds; `long` covers the 6h window and `reason` names
+// the window that causes the longest wait, e.g. "search: 7 of 8 in 10s".
 function budgetWait(bucket) {
     const entry = budgetOf(bucket);
     const now = Date.now();
     let wait = Math.max(0, (entry.blockedUntil - now) / 1000);
     let long = 0;
+    let reason = wait > 0 ? `${bucket}: blocked after a 429` : '';
+    let worst = wait;
+    const consider = (seconds, text) => {
+        if (seconds > worst) {
+            worst = seconds;
+            reason = text;
+        }
+    };
     for (const w of entry.windows) {
-        if (w.restricted) { wait = Math.max(wait, w.restricted); continue; }
+        if (w.restricted) {
+            wait = Math.max(wait, w.restricted);
+            consider(w.restricted, `${bucket}: the server restricts the ${w.period}s window`);
+            continue;
+        }
         const recent = entry.sent.filter((t) => now - t < w.period * 1000).sort((a, b) => a - b);
         // A user-triggered run may use the window up to its edge, never past it.
         const need = windowWait(recent, w.cap - 1, w.period, now);
         if (w.period >= LONG_WINDOW_S) long = Math.max(long, need);
         else wait = Math.max(wait, need);
+        consider(need, `${bucket}: ${recent.length} of ${w.cap} in ${w.period}s`);
     }
-    return { wait, long };
+    return { wait, long, reason };
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -895,7 +909,7 @@ function gmRequest(options) {
 async function tradeRequest(options) {
     const bucket = bucketOf(options.url);
     for (;;) {
-        const { wait, long } = budgetWait(bucket);
+        const { wait, long, reason } = budgetWait(bucket);
         const delay = Math.max(wait, long);
         if (delay > MAX_WAIT_S || long > 0) {
             throw new Error(`rate limit reached, try again in ${Math.round(delay)}s`);
@@ -903,7 +917,7 @@ async function tradeRequest(options) {
         const gap = Math.max(0, lastSentAt + MIN_GAP_MS - Date.now());
         const pause = Math.max(delay * 1000, gap);
         if (pause <= 0) break;
-        if (delay > 0) log(`Trade budget low, waiting ${Math.ceil(delay)}s.`, 'warn');
+        if (delay > 0) log(`Trade budget low (${reason}), waiting ${Math.ceil(delay)}s.`, 'warn');
         await sleep(pause);
         if (stopRequested) throw new Error('stopped');
     }
