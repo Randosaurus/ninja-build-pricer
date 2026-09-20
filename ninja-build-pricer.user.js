@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.12.2
+// @version      0.12.3
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -158,7 +158,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.12.2', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.12.3', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -1193,10 +1193,10 @@ const fireMouse = (node, types) => types.forEach((type) => node.dispatchEvent(
     new MouseEvent(type, { bubbles: true, cancelable: true })));
 
 // null when no tooltip showed up
-async function gemTooltipCorrupted(row, name) {
+async function gemTooltipCorrupted(row, name, tries = 10) {
     fireMouse(row, ['pointerover', 'mouseover', 'mouseenter', 'pointerenter', 'mousemove']);
     let corrupted = null;
-    for (let i = 0; i < 10 && corrupted === null; i++) {
+    for (let i = 0; i < tries && corrupted === null; i++) {
         await sleep(80);
         const tip = [...document.querySelectorAll('div')]
             .filter((d) => d !== row && !row.contains(d) && !d.contains(row) && d.children.length < 40
@@ -1217,24 +1217,28 @@ async function readGems() {
     }
     log(`Reading ${rows.length} gems from the Skills list...`);
     const found = [];
-    let guessed = 0;
+    const guessed = [];
     for (const row of rows) {
         if (stopRequested) return;
         // ninja adds notes in brackets to some rows, e.g. "Cast when Damage Taken Support (trigger)".
         const name = row.children[1].textContent.replace(/\s*\([^)]*\)\s*$/, '').trim();
         const [level, quality = 0] = row.children[2].textContent.trim().split('/').map(Number);
         let corrupted = await gemTooltipCorrupted(row, name);
+        if (corrupted === null) corrupted = await gemTooltipCorrupted(row, name, 30); // one more try, waiting longer
         if (corrupted === null) {
-            // No tooltip: only gems above the normal maximum are certainly corrupted.
+            // Still no tooltip: only gems above the normal maximum are certainly corrupted.
             corrupted = level > 20 || quality > 20;
-            guessed++;
+            guessed.push(`${name} ${level}/${quality}`);
+            console.warn('[ninja-build-pricer] no tooltip found for the gem row:', row.textContent.trim());
         }
         found.push({ name, level, quality, corrupted, result: null });
     }
     gems = found;
     saveState();
     renderTable();
-    if (guessed) log(`${guessed} gems showed no tooltip, their corrupted state is a guess.`, 'warn');
+    if (guessed.length) {
+        log(`${guessed.length} gem${guessed.length > 1 ? 's' : ''} showed no tooltip, corrupted state guessed: ${guessed.join(', ')}`, 'warn');
+    }
 }
 
 // One call returns every gem poe.ninja tracks. A gem is matched exactly when ninja has a row
