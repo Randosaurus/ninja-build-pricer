@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.12.1
+// @version      0.12.2
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -107,7 +107,11 @@ function buildUi() {
     });
     ui.status = el('span', {
         textContent: 'IDLE',
-        style: 'background:#374151; color:#9ca3af; padding:3px 12px; border-radius:14px; font-size:14px; font-weight:bold;',
+        // Centred with flex and a fixed line height, so ninja's page styles cannot shift the text. Capital
+        // letters have no descenders and look too high when centred exactly, hence one pixel more on top.
+        style: 'background:#374151; color:#9ca3af; display:inline-flex; align-items:center; justify-content:center; ' +
+               'box-sizing:border-box; height:24px; padding:2px 12px 0; line-height:1; border-radius:14px; ' +
+               'font-size:14px; font-weight:bold;',
     });
     ui.collect = el('button', { textContent: 'COLLECT 1 BY 1', style: `${BTN} background:#10b981; flex:1;` });
     ui.collectAll = el('button', { textContent: 'COLLECT ALL', style: `${BTN} background:#0d9488; flex:1;` });
@@ -154,7 +158,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.12.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.12.2', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
