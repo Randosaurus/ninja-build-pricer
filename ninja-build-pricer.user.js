@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.7.1
+// @version      0.8.0
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -18,6 +18,7 @@ const TRADE_LINK_PREFIX = 'https://www.pathofexile.com/trade/search/';
 const TRADE_API = 'https://www.pathofexile.com/api/trade';
 const RATES_URL = 'https://poe.ninja/poe1/api/economy/exchange/current/overview';
 const GEMS_URL = 'https://poe.ninja/poe1/api/economy/stash/current/item/overview';
+const LEAGUES_URL = 'https://poe.ninja/poe1/api/economy/leagues';
 const RATES_MAX_AGE_MS = 30 * 60 * 1000;
 const MIN_GAP_MS = 3000;       // minimum spacing between any two trade requests
 const PRICE_SAMPLE = 10;       // the fetch endpoint returns at most 10 listings per call
@@ -134,7 +135,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.7.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.8.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:10px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
@@ -270,7 +271,13 @@ const slotCategory = (slot) => slot.category
 function renderTable() {
     ui.table.textContent = '';
     if (!slots.length && !gems.length) {
-        ui.table.append(el('div', { textContent: 'No queries yet. Press COLLECT, then pick mods per item and click "Add to list".', style: 'padding:12px; color:#6b7280;' }));
+        const gemsOnly = filter.gems && !filter.gear && !filter.tree && !filter.flasks;
+        ui.table.append(el('div', {
+            textContent: gemsOnly
+                ? 'Only Gems is ticked. Press PRICE ALL to price the gems of this build.'
+                : 'No queries yet. Press COLLECT, then pick mods per item and click "Add to list".',
+            style: 'padding:12px; color:#6b7280;',
+        }));
         return;
     }
     const shown = slots.filter((s) => filter[slotCategory(s)]);
@@ -343,7 +350,7 @@ function renderTable() {
     const pricedShown = pricedOf(shown);
     if (pricedShown.length || (filter.gems && gemsPriced().length)) {
         table.append(el('tr', { style: 'color:#f59e0b; font-weight:bold; border-top:2px solid #374151;' },
-            cell(`Total (${pricedShown.length}/${shown.length} items priced)`),
+            cell(shown.length ? `Total (${pricedShown.length}/${shown.length} items priced)` : 'Total'),
             cell(fmtPrice(totalMedian), 'white-space:nowrap;'),
             cell(fmtPrice(totalLowest), 'white-space:nowrap;'),
             cell(''), cell('')));
@@ -654,6 +661,10 @@ function onLinkClick(event) {
 }
 
 function startCollect() {
+    if (!filter.gear && !filter.tree && !filter.flasks) {
+        log(filter.gems ? 'Gems need no collecting. Press PRICE ALL.' : 'Tick at least one category first.', 'warn');
+        return;
+    }
     const total = slotButtons().length;
     if (!total) {
         log('No item slots found on this page.', 'error');
@@ -706,6 +717,42 @@ function finishCollect(silent = false) {
     setStatus('IDLE');
     syncButtons();
     if (!silent) log(`Collected ${slots.length} queries. Press PRICE ALL to run them.`);
+}
+
+// ── the league of the page ──────────────────────────────────────────
+// The build page shows it in its header ("Allflame League"). That is the league prices and
+// rates are looked up in, whether or not any item was collected. The name is checked against
+// poe.ninja's own league list to get its exact spelling.
+let leagueIds = null;
+const leagueCache = { path: '', league: null };
+
+async function pageLeague() {
+    if (leagueCache.path === location.pathname && leagueCache.league) return leagueCache.league;
+    const node = [...document.querySelectorAll('*')].find((e) => e.children.length === 0
+        && /^.{1,40}\sLeague$/i.test(e.textContent.trim()) && !e.closest('#nbp-panel'));
+    if (!node) return null;
+    const name = node.textContent.trim().replace(/\s+League$/i, '');
+    let league = name;
+    try {
+        if (!leagueIds) {
+            const res = await fetch(LEAGUES_URL);
+            leagueIds = (await res.json()).map((l) => l.id);
+        }
+        league = leagueIds.find((id) => id.toLowerCase() === name.toLowerCase()) || name;
+    } catch (e) {
+        // the name from the page has to do
+    }
+    leagueCache.path = location.pathname;
+    leagueCache.league = league;
+    return league;
+}
+
+// The header may not be drawn yet when the page has just opened, so try a few times.
+async function loadRatesForPage(retries = 6) {
+    const league = await pageLeague();
+    if (league) return refreshRates(league);
+    if (retries > 0) setTimeout(() => loadRatesForPage(retries - 1), 1500);
+    return false;
 }
 
 // ── currency rates (poe.ninja economy) ──────────────────────────────
@@ -1006,17 +1053,20 @@ async function priceGems(league) {
 
 async function runAll() {
     if (running || collecting) return;
-    if (!slots.length) { log('Nothing to price. Collect queries first.', 'warn'); return; }
     const items = slots.filter((s) => filter[slotCategory(s)]);
-    if (!items.length && !filter.gems) { log('Nothing to price: no ticked category has collected items.', 'warn'); return; }
-    const league = slots[0].league;
+    if (!items.length && !filter.gems) {
+        log(slots.length ? 'Nothing to price: no ticked category has collected items.' : 'Nothing to price. Collect queries first.', 'warn');
+        return;
+    }
+    const league = (await pageLeague()) || (slots[0] && slots[0].league);
+    if (!league) { log('Could not find the league of this page.', 'error'); return; }
     if (!(await refreshRates(league))) return;
     running = true;
     stopRequested = false;
     setStatus('RUNNING', '#3b82f6', '#fff');
     syncButtons();
     renderTable();
-    log(`Pricing ${items.length} items (about ${items.length * 2} requests)${filter.gems ? ' and the gems' : ''}.`);
+    log(`Pricing ${[items.length ? `${items.length} items (about ${items.length * 2} requests)` : '', filter.gems ? 'the gems' : ''].filter(Boolean).join(' and ')}.`);
     try {
         if (filter.gems) {
             await readGems();
@@ -1059,7 +1109,7 @@ function init() {
     renderTable();
     renderRateLine();
     syncButtons();
-    if (slots.length) refreshRates(slots[0].league);
+    loadRatesForPage();
     document.addEventListener('click', onSlotButtonClick, true);
     document.addEventListener('click', onLinkClick, true);
     setInterval(ensureOverlayBar, 300);
@@ -1073,7 +1123,7 @@ function init() {
         loadState();
         renderTable();
         renderRateLine();
-        if (slots.length) refreshRates(slots[0].league);
+        loadRatesForPage();
     }, 1000);
     log('Ready.');
 }
