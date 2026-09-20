@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.1.4
+// @version      1.1.5
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -48,9 +48,8 @@ const CFG = GAMES[GAME];
 const TRADE_LINK_PREFIX = CFG.tradeLinkPrefix;
 const TRADE_API = CFG.tradeApi;
 const RATES_URL = `${CFG.ninja}/exchange/current/overview`;
-const GEMS_URL = `${CFG.ninja}/stash/current/item/overview`; // PoE 1 only, PoE 2 gems follow later
+const GEMS_URL = `${CFG.ninja}/stash/current/item/overview`; // PoE 1 only: skill gems. PoE 2 prices lineage supports from the exchange overview
 const LEAGUES_URL = `${CFG.ninja}/leagues`;
-const GEMS_SUPPORTED = GAME === 'poe1';
 const RATES_MAX_AGE_MS = 30 * 60 * 1000;
 const MIN_GAP_MS = 3000;       // minimum spacing between any two trade requests
 const PRICE_SAMPLE = 10;       // the fetch endpoint returns at most 10 listings per call
@@ -193,7 +192,9 @@ function buildUi() {
         ui.filterRow);
     ui.rateLine = el('div', { style: 'color:#9ca3af; font-size:14px;' });
     ui.gemNote = el('div', {
-        textContent: 'Gem prices come from poe.ninja and are not checked live against the trade API.',
+        textContent: GAME === 'poe2'
+            ? 'Only lineage support gems are priced. Prices come from poe.ninja and are not checked live against the trade API.'
+            : 'Gem prices come from poe.ninja and are not checked live against the trade API.',
         style: 'color:#6b7280; font-size:13px; display:none;',
     });
     ui.rateBlock = el('div', { style: 'display:flex; flex-direction:column; gap:18px;' }, ui.rateLine, ui.gemNote);
@@ -212,7 +213,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.1.4', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.1.5', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -441,7 +442,7 @@ function removeSlot(slot) {
 
 function renderTable() {
     ui.table.textContent = '';
-    ui.gemNote.style.display = filter.gems && GEMS_SUPPORTED ? '' : 'none'; // shown whenever the Gems box is ticked
+    ui.gemNote.style.display = filter.gems ? '' : 'none'; // shown whenever the Gems box is ticked
     if (!slots.length && !gems.length) {
         const gemsOnly = filter.gems && !filter.gear && !filter.tree && !filter.flasks;
         ui.table.append(el('div', {
@@ -563,7 +564,7 @@ function appendGems(groupHeader, cell, tick, shareOf, table) {
         const r = gem.result;
         const on = gemOn(gem);
         const state = `${gem.level}/${gem.quality}${gem.corrupted ? 'c' : ''}`;
-        const name = `${(r && r.name) || gem.name} ${state}`;
+        const name = GAME === 'poe2' ? ((r && r.name) || gem.name) : `${(r && r.name) || gem.name} ${state}`;
         const color = r && r.chaos ? '#cbd5e1' : '#f59e0b';
         const toggle = (checked) => {
             const key = gemKey(gem);
@@ -577,7 +578,7 @@ function appendGems(groupHeader, cell, tick, shareOf, table) {
                 `${name}${r && r.chaos && !r.exact ? ' ≈' : ''}`)),
             cell(r && r.chaos ? fmtPrice(r.chaos) : 'no price', 'white-space:nowrap;'),
             cell('-'),
-            cell(r && r.chaos ? String(r.count) : '-'),
+            cell(r && r.chaos && r.count != null ? String(r.count) : '-'),
             cell(r && r.chaos && on ? shareOf(r.chaos) : '-'),
             cell('')));
     }
@@ -1331,7 +1332,57 @@ async function gemTooltipCorrupted(row, name, tries = 10) {
     return corrupted;
 }
 
+// PoE 2: every gem of the build is in the "Skills" section as an image whose alt text is its name. Only the
+// lineage support gems are worth pricing; they are picked out once ninja's list of them is loaded.
+let skillNames = [];
+
+function skillsRoot() {
+    const head = [...document.querySelectorAll('*')].find((e) => e.children.length === 0
+        && e.textContent.trim() === 'Skills' && !e.closest('#nbp-panel'));
+    let node = head;
+    for (let i = 0; node && i < 8; i++, node = node.parentElement) {
+        if (node.tagName === 'SECTION') return node;
+    }
+    return head && head.parentElement;
+}
+
+function readSkillNames() {
+    const root = skillsRoot();
+    skillNames = root ? [...root.querySelectorAll('img[alt]')].map((img) => img.alt.trim()).filter(Boolean) : [];
+    if (!skillNames.length) log('No gems found in the Skills list of this page.', 'warn');
+}
+
+async function priceLineageSupports(league) {
+    if (!skillNames.length) return;
+    let payload;
+    try {
+        const res = await fetch(`${RATES_URL}?league=${encodeURIComponent(league)}&type=LineageSupportGems`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        payload = await res.json();
+    } catch (e) {
+        log(`Could not load gem prices: ${e.message}`, 'error');
+        return;
+    }
+    // ninja gives values in divine; rates.divine is how many small units (exalted) one divine is worth
+    const valueById = new Map((payload.lines || []).map((line) => [line.id, line.primaryValue]));
+    const unitsByName = new Map();
+    for (const item of payload.items || []) {
+        const value = valueById.get(item.id);
+        if (value > 0) unitsByName.set(item.name, value * rates.divine);
+    }
+    gems = skillNames.filter((name) => unitsByName.has(name)).map((name) => ({
+        name, level: 0, quality: 0, corrupted: false,
+        result: { chaos: unitsByName.get(name), count: null, name, exact: true, at: Date.now() },
+    }));
+    saveState();
+    renderTable();
+    log(gems.length
+        ? `Lineage supports priced: ${gems.length}, ${fmtPrice(gemsSum())} in total.`
+        : 'No lineage support gems found in the Skills list.');
+}
+
 async function readGems() {
+    if (GAME === 'poe2') return readSkillNames();
     const rows = gemRows();
     if (!rows.length) {
         log('No gems found in the Skills list of this page.', 'warn');
@@ -1383,6 +1434,7 @@ function matchGem(gem, rows) {
 }
 
 async function priceGems(league) {
+    if (GAME === 'poe2') return priceLineageSupports(league);
     if (!gems.length) return;
     let lines;
     try {
@@ -1410,7 +1462,7 @@ async function runAll() {
     // ticked categories and ticked entries only, category by category in the order of the panel
     const items = slots.filter((s) => filter[slotCategory(s)] && slotOn(s))
         .sort((a, b) => ((COLLECT_ORDER[slotCategory(a)] ?? 0) - (COLLECT_ORDER[slotCategory(b)] ?? 0)) || a.index - b.index);
-    if (!items.length && !(filter.gems && GEMS_SUPPORTED)) {
+    if (!items.length && !filter.gems) {
         log(slots.length ? 'Nothing to price: no ticked item in the list.' : 'Nothing to price. Collect queries first.', 'warn');
         return;
     }
@@ -1422,11 +1474,9 @@ async function runAll() {
     setStatus('RUNNING', '#3b82f6', '#fff');
     syncButtons();
     renderTable();
-    const withGems = filter.gems && GEMS_SUPPORTED;
-    if (filter.gems && !GEMS_SUPPORTED) log('Gems are not priced on PoE 2 yet.', 'warn');
-    log(`Pricing ${[items.length ? `${items.length} items (about ${items.length * 2} requests)` : '', withGems ? 'the gems' : ''].filter(Boolean).join(' and ')}.`);
+    log(`Pricing ${[items.length ? `${items.length} items (about ${items.length * 2} requests)` : '', filter.gems ? (GAME === 'poe2' ? 'the lineage supports' : 'the gems') : ''].filter(Boolean).join(' and ')}.`);
     try {
-        if (withGems) {
+        if (filter.gems) {
             await readGems();
             await priceGems(league);
         }
