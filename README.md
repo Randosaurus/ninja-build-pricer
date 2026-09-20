@@ -1,12 +1,12 @@
 # Ninja Build Pricer
 
-Userscript for [poe.ninja](https://poe.ninja/poe1/builds) (Path of Exile 1). Prices the items and gems of a build and shows the total.
+Userscript for [poe.ninja](https://poe.ninja) (Path of Exile 1 and 2). Prices the items and gems of a build and shows the total.
 
 Installation: install the Tampermonkey browser add-on, then open the [raw script file](https://gitea.com/Rando/ninja-build-pricer/raw/branch/main/ninja-build-pricer.user.js) and click Install. Tampermonkey checks for updates on its own.
 
 ## Usage
 
-Open a build on poe.ninja and click the Build Pricer button (can be moved by dragging). Collect the items, then press PRICE ALL.
+Open a build on poe.ninja and click the Build Pricer button (can be moved by dragging). Collect the items, then press GET PRICES.
 
 The list shows the median price, the lowest price and the share of the total for each item, grouped into Gear, Jewels, Flasks and Gems, plus the total. Results are saved per build.
 
@@ -15,12 +15,12 @@ The list shows the median price, the lowest price and the share of the total for
 * **COLLECT 1 BY 1** opens the items one after another. The mods are chosen in ninja's item window. "Add to list" adds the item, "Skip" skips it. Hotkeys: Numpad + adds, Numpad - skips.
 * **COLLECT ALL** adds all items with ninja's default mods. The default search is narrow, so some items return no results.
 * While COLLECT 1 BY 1 is running, ninja's own Trade button on an item adds that item.
-* Trinkets are ignored.
+* Trinkets (Path of Exile 1) are ignored. Charms (Path of Exile 2) count as gear.
 
 ## List
 
-* **What to collect:** Gear, Jewels, Flasks, Gems. Unticked categories are skipped when collecting and when pricing.
-* **Checkbox** on an entry: include it in PRICE ALL and in the total.
+* **What to collect/price:** Gear, Jewels, Flasks, Gems. Unticked categories are skipped when collecting and when pricing.
+* **Checkbox** on an entry: include it in GET PRICES and in the total.
 * **✕** removes an entry.
 * The item name opens its search on the trade site.
 * Skipped or removed items can be added again: start COLLECT 1 BY 1 and click the item, or use COLLECT ALL, which asks whether to add them.
@@ -28,7 +28,7 @@ The list shows the median price, the lowest price and the share of the total for
 
 ## Prices
 
-Item prices: median of the first 10 listings on pathofexile.com/trade, and the lowest listing. Currency rates and gem prices come from poe.ninja. Gem prices are not checked against the trade site. Prices are shown in div from one divine upwards, otherwise in chaos.
+Item prices: median of the first 10 listings on pathofexile.com/trade, and the lowest listing. Currency rates come from poe.ninja. Prices are shown in div from one divine upwards, otherwise in chaos (Path of Exile 1) or exalted (Path of Exile 2).
 
-Path of Exile 1 only.
+Gems: Path of Exile 1 prices skill gems, Path of Exile 2 only lineage support gems. Gem prices come from poe.ninja and are not checked against the trade site.
 
