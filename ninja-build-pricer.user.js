@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.12.0
+// @version      0.12.1
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -154,7 +154,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.12.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.12.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -670,7 +670,7 @@ function hideHref(link) {
     hrefWatchers.set(link, watcher);
 }
 
-const ADD_LABEL = 'Add to list · Num + ';
+const ADD_LABEL = 'Add to list ';
 const LINK_FONT_SIZE = '14px';
 
 function relabelLink(link) {
@@ -684,6 +684,9 @@ function relabelLink(link) {
     const arrow = link.querySelector('svg');
     if (arrow) arrow.style.display = 'none';
     link.style.setProperty('text-decoration', 'none', 'important');
+    // The hotkey shows as a small tooltip on hover instead of in the label.
+    if (link.dataset.nbpTitle === undefined) link.dataset.nbpTitle = link.getAttribute('title') || '';
+    link.title = 'Hotkey: Num +';
     hideHref(link);
 }
 
@@ -699,6 +702,11 @@ function restoreLinks() {
         const text = link.firstChild;
         if (link.dataset.nbpOrig !== undefined && text && text.nodeType === Node.TEXT_NODE) text.nodeValue = link.dataset.nbpOrig;
         delete link.dataset.nbpOrig;
+        if (link.dataset.nbpTitle !== undefined) {
+            if (link.dataset.nbpTitle) link.title = link.dataset.nbpTitle;
+            else link.removeAttribute('title');
+            delete link.dataset.nbpTitle;
+        }
         link.style.fontSize = '';
         link.style.cursor = '';
         link.style.removeProperty('text-decoration');
@@ -769,8 +777,8 @@ function ensureOverlayBar() {
     if (existing && link.parentElement.contains(existing)) return;
     if (existing) existing.remove();
 
-    const pill = (text, onClick) => {
-        const button = el('button', { className: 'button', textContent: text, onclick: onClick });
+    const pill = (text, onClick, hint = '') => {
+        const button = el('button', { className: 'button', textContent: text, onclick: onClick, title: hint });
         button.dataset.variant = link.dataset.variant || 'round';
         button.dataset.size = link.dataset.size || 'small';
         button.style.fontSize = LINK_FONT_SIZE;
@@ -778,7 +786,7 @@ function ensureOverlayBar() {
     };
     // display:contents lets the pills sit in ninja's flex row like direct children.
     link.after(el('span', { id: 'nbp-overlay-bar', style: 'display:contents;' },
-        pill('Skip · Num −', skipSlot), pill('Finish', () => finishCollect())));
+        pill('Skip', skipSlot, 'Hotkey: Num −'), pill('Finish', () => finishCollect())));
 }
 
 // The user opens an item window by hand while collecting: treat it like one the script
