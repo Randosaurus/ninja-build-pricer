@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.12.3
+// @version      0.12.4
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -158,7 +158,7 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.12.3', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.12.4', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -1199,8 +1199,10 @@ async function gemTooltipCorrupted(row, name, tries = 10) {
     for (let i = 0; i < tries && corrupted === null; i++) {
         await sleep(80);
         const tip = [...document.querySelectorAll('div')]
-            .filter((d) => d !== row && !row.contains(d) && !d.contains(row) && d.children.length < 40
-                && d.textContent.length < 900 && /Level:\s*\d+/.test(d.textContent) && d.textContent.includes(name))
+            // Size limits only keep the search away from big page containers. A Vaal gem's tooltip holds two
+            // skill descriptions and is close to 900 characters; the smallest match wins anyway.
+            .filter((d) => d !== row && !row.contains(d) && !d.contains(row) && d.children.length < 150
+                && d.textContent.length < 4000 && /Level:\s*\d+/.test(d.textContent) && d.textContent.includes(name))
             .sort((a, b) => a.textContent.length - b.textContent.length)[0];
         if (tip) corrupted = tip.innerText.split('\n').some((line) => line.trim() === 'Corrupted');
     }
