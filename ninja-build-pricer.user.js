@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      0.8.0
+// @version      0.8.1
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @match        https://poe.ninja/poe1/builds/*
 // @grant        GM_xmlhttpRequest
@@ -29,9 +29,10 @@ const MAX_WAIT_S = 180;        // longest single wait before a request
 let slots = [];                // [{ index, label, league, query, result }]
 let gems = [];                 // [{ name, level, quality, corrupted, result }] read from the page's Skills list
 // The four categories of the panel, in the order they are shown. A ticked category is collected
-// and priced; an unticked one is skipped by both. Tree = every jewel (base, cluster, abyss),
-// Flasks = flasks and tinctures, Gear = everything else in the equipment (a trinket is never collected).
-const CATEGORIES = [['gear', 'Gear'], ['tree', 'Tree'], ['gems', 'Gems'], ['flasks', 'Flasks']];
+// and priced; an unticked one is skipped by both. Jewels (key "tree") = every jewel: base, cluster,
+// abyss and everything under "Other" (timeless jewels), Flasks = flasks and tinctures, Gear = everything
+// else in the equipment (a trinket is never collected).
+const CATEGORIES = [['gear', 'Gear'], ['tree', 'Jewels'], ['gems', 'Gems'], ['flasks', 'Flasks']];
 let filter = { gear: true, tree: true, gems: true, flasks: true };
 let cats = {};                 // slot index -> category, known once the slot's window was opened
 const folds = { gear: true, tree: true, gems: false, flasks: true }; // which groups of the table are unfolded (not saved)
@@ -111,7 +112,7 @@ function buildUi() {
     ui.clear = el('button', { textContent: 'CLEAR', style: `${BTN} background:#374151;` });
 
     ui.boxes = {};
-    ui.filterRow = el('div', { style: 'display:flex; gap:20px; align-items:center; font-size:16px;' });
+    ui.filterRow = el('div', { style: 'display:flex; gap:22px; align-items:center; font-size:16px;' });
     for (const [key, title] of CATEGORIES) {
         const box = el('input', { type: 'checkbox', checked: filter[key] });
         box.style.cssText = 'width:18px; height:18px; cursor:pointer;';
@@ -124,6 +125,9 @@ function buildUi() {
         ui.filterRow.append(el('label', { style: 'display:flex; gap:6px; align-items:center; cursor:pointer;' }, box, title));
     }
 
+    ui.filterBlock = el('div', { style: 'display:flex; flex-direction:column; gap:8px;' },
+        el('div', { textContent: 'What to collect:', style: 'color:#9ca3af; font-size:14px; font-weight:bold;' }),
+        ui.filterRow);
     ui.rateLine = el('div', { style: 'color:#9ca3af; font-size:14px;' });
     ui.table = el('div', { style: 'overflow-y:auto; flex:1; min-height:140px; background:#090a0f; border:1px solid #1f2937; border-radius:6px;' });
     ui.log = el('div', { style: 'height:120px; overflow-y:auto; background:#090a0f; border:1px solid #1f2937; border-radius:6px; padding:8px; font:14px monospace;' });
@@ -135,11 +139,11 @@ function buildUi() {
                'box-shadow:0 10px 30px rgba(0,0,0,.8); overflow:hidden; display:none; flex-direction:column;',
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 ninja-build-pricer v0.8.0', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 ninja-build-pricer v0.8.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
-        el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:10px; flex:1; overflow:hidden;' },
+        el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.skip, ui.run, ui.stop, ui.clear),
-            ui.filterRow,
+            ui.filterBlock,
             ui.rateLine,
             ui.table,
             ui.log));
@@ -417,14 +421,14 @@ function sectionHeading(button) {
     let node = button;
     for (let i = 0; i < 14 && node.parentElement; i++) {
         node = node.parentElement;
-        const head = [...node.children].find((c) => /^(equipment|(\w+ )?jewels?)$/i.test(c.textContent.trim()));
+        const head = [...node.children].find((c) => /^(equipment|other|(\w+ )?jewels?)$/i.test(c.textContent.trim()));
         if (head) return head.textContent.trim();
     }
     return '';
 }
 function preCategory(button) {
     if (!button) return null;
-    if (/jewel/i.test(sectionHeading(button))) return 'tree';
+    if (/jewel|^other$/i.test(sectionHeading(button))) return 'tree';
     const area = slotArea(button);
     if (/^flasks?$/i.test(area)) return 'flasks';
     return area ? 'gear' : null;
@@ -447,7 +451,22 @@ const isFilteredOut = (index, button) => {
     const cat = cats[index] || preCategory(button);
     return !!cat && !filter[cat];
 };
-const nextUnhandled = () => slotButtons().findIndex((button, index) => !isHandled(index) && !isFilteredOut(index, button));
+// Slots are collected by category in the order of the panel (gear, jewels, flasks), inside a category
+// in the order of the page; the page itself lists the flasks before the jewels.
+const COLLECT_ORDER = { gear: 0, tree: 1, flasks: 2 };
+const nextUnhandled = () => {
+    let best = -1;
+    let bestRank = Infinity;
+    slotButtons().forEach((button, index) => {
+        if (isHandled(index) || isFilteredOut(index, button)) return;
+        const rank = COLLECT_ORDER[cats[index] || preCategory(button)] ?? 0; // unknown: open it as gear first
+        if (rank < bestRank) {
+            best = index;
+            bestRank = rank;
+        }
+    });
+    return best;
+};
 
 // The window opened for the current slot. It carries a marker, so other windows
 // (a gem's, the consent dialog) are never mistaken for it. Before the marker is set,
