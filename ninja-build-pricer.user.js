@@ -500,7 +500,7 @@ function renderTable() {
     const sortHeader = (key, label) => {
         const th = el('th', {
             textContent: sortBy === key ? `${label} ▾` : label,
-            style: `padding:6px 8px; cursor:pointer; user-select:none; ${sortBy === key ? 'color:#e1e7ec;' : ''}`,
+            style: `padding:6px 8px; cursor:pointer; user-select:none; white-space:nowrap; ${sortBy === key ? 'color:#e1e7ec;' : ''}`,
         });
         th.onclick = () => { sortBy = key; renderTable(); };
         return th;
