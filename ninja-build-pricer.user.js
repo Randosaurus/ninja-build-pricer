@@ -713,6 +713,15 @@ function closeModal() {
     if (closeBtn) closeBtn.click();
 }
 
+// Closes the current slot's window and marks the gap until the next one opens (or the run
+// ends) as expected, so the "window vanished" recovery in ensureOverlayBar does not mistake
+// this deliberate close for the user closing it some other way.
+function closeAndAwait() {
+    closeModal();
+    awaitingDialog = true;
+    awaitingSince = Date.now();
+}
+
 function modalLabel(link, index) {
     const dialog = link.closest('[role="dialog"]') || link.closest('div');
     const heading = dialog && dialog.querySelector('h1, h2, h3, h4');
@@ -858,14 +867,14 @@ function ensureOverlayBar() {
         saveState();
         // A window the user opened by hand is always shown, even for an unticked category.
         if (!filter[category] && dialog.getAttribute('data-nbp-user') !== '1') {
-            closeModal();
+            closeAndAwait();
             setTimeout(nextSlot, 300);
             return;
         }
         // COLLECT ALL: no picking, the query is taken as ninja built it (its default mods).
         if (collectMode === 'all' && dialog.getAttribute('data-nbp-user') !== '1') {
             if (saveSlot(dialog, link)) {
-                closeModal();
+                closeAndAwait();
                 setTimeout(nextSlot, 300);
             } else {
                 skipSlot();
@@ -915,7 +924,7 @@ function onLinkClick(event) {
     event.preventDefault();
     event.stopPropagation();
     if (!saveSlot(dialog, link)) return;
-    closeModal();
+    closeAndAwait();
     setTimeout(advanceCollect, 400);
 }
 
@@ -962,7 +971,7 @@ function onHotkey(event) {
     const link = dialog && itemLink(dialog);
     if (!link || dialog.getAttribute('data-nbp-slot') !== String(collectIndex)) return;
     if (!saveSlot(dialog, link)) return;
-    closeModal();
+    closeAndAwait();
     setTimeout(advanceCollect, 400);
 }
 
@@ -1023,7 +1032,7 @@ function skipSlot() {
     // Skipping an edit abandons it and keeps the slot's existing query, it is not a fresh skip.
     if (!slots.some((s) => s.index === collectIndex) && !skipped.includes(collectIndex)) skipped.push(collectIndex);
     saveState();
-    closeModal();
+    closeAndAwait();
     setTimeout(advanceCollect, 300);
 }
 
