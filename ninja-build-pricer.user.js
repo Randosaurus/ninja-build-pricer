@@ -1211,12 +1211,12 @@ function noteResponse(url, res) {
         ...parseRateRules(res.headers['x-rate-limit-account'], res.headers['x-rate-limit-account-state']),
     ];
     if (windows.length) entry.windows = windows;
-    console.log('[ninja-build-pricer] rate headers', {
+    console.log('[ninja-build-pricer] rate headers ' + JSON.stringify({
         bucket: bucketOf(url),
         ip: res.headers['x-rate-limit-ip'], ipState: res.headers['x-rate-limit-ip-state'],
         account: res.headers['x-rate-limit-account'], accountState: res.headers['x-rate-limit-account-state'],
         parsedWindows: windows, ownSentBefore: entry.sent.length,
-    });
+    }));
     // The server's `used` count also covers requests we didn't send ourselves (e.g. the Trend
     // Catcher running on the same IP). Back-fill the gap as sends "now" so budgetWait sees it too.
     // All windows are measured against the SAME untouched history first, then the largest gap is
