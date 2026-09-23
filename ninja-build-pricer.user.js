@@ -838,7 +838,13 @@ function ensureOverlayBar() {
     }
     const dialog = collecting ? document.querySelector('[role="dialog"][data-nbp-slot]') : null;
     const link = dialog && itemLink(dialog);
-    if (!link) { if (existing) existing.remove(); return; }
+    if (!link) {
+        if (existing) existing.remove();
+        // The tracked window is gone without going through Skip/Add to list/Finish (closed some
+        // other way, e.g. ninja's own close button) - do not stay stuck in COLLECTING forever.
+        if (collecting && !awaitingDialog) finishCollect(true);
+        return;
+    }
     if (!dialog.dataset.nbpChecked) {
         dialog.dataset.nbpChecked = '1';
         if (isTrinket(dialog, link)) {
