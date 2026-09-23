@@ -1380,7 +1380,13 @@ async function priceSlot(slot) {
     if (error) return { error };
     const found = JSON.parse(search.text);
     const ids = (found.result || []).slice(0, PRICE_SAMPLE);
-    if (!ids.length) return { median: null, lowest: null, used: 0, total: found.total || 0 };
+    if (!ids.length) {
+        // No fetch call follows, so the next item's search would otherwise land MIN_GAP_MS after
+        // this one instead of the usual 2x (search+fetch both spaced by it) - pace it the same on
+        // purpose, rather than let the account's tight window force the wait instead.
+        await sleep(MIN_GAP_MS);
+        return { median: null, lowest: null, used: 0, total: found.total || 0 };
+    }
 
     const fetched = await tradeRequest({
         method: 'GET',
