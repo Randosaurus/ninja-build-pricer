@@ -51,6 +51,7 @@ const RATES_URL = `${CFG.ninja}/exchange/current/overview`;
 const GEMS_URL = `${CFG.ninja}/stash/current/item/overview`; // PoE 1 only: skill gems. PoE 2 prices lineage supports from the exchange overview
 const LEAGUES_URL = `${CFG.ninja}/leagues`;
 const RATES_MAX_AGE_MS = 30 * 60 * 1000;
+const RESULT_MAX_AGE_MS = 30 * 60 * 1000; // skip re-pricing a slot whose result is still this fresh
 const MIN_GAP_MS = 3000;       // minimum spacing between any two trade requests
 const PRICE_SAMPLE = 10;       // the fetch endpoint returns at most 10 listings per call
 const LONG_WINDOW_S = 21600;   // 6h window: never worth waiting out, abort the run instead
@@ -1149,6 +1150,14 @@ function noteResponse(url, res) {
         ...parseRateRules(res.headers['x-rate-limit-account'], res.headers['x-rate-limit-account-state']),
     ];
     if (windows.length) entry.windows = windows;
+    // The server's `used` count also covers requests we didn't send ourselves (e.g. the Trend
+    // Catcher running on the same IP). Back-fill the gap as sends "now" so budgetWait sees it too.
+    const now = Date.now();
+    for (const w of windows) {
+        const ownSent = entry.sent.filter((t) => now - t < w.period * 1000).length;
+        const missing = w.used - ownSent;
+        if (missing > 0) entry.sent.push(...Array(missing).fill(now));
+    }
     if (res.status === 429) {
         const retry = Number(res.headers['retry-after']);
         entry.blockedUntil = Date.now() + (Number.isFinite(retry) ? retry : 60) * 1000;
@@ -1504,6 +1513,10 @@ async function runAll() {
         }
         for (const slot of items) {
             if (stopRequested) break;
+            if (slot.result && !slot.result.error && slot.result.at && Date.now() - slot.result.at < RESULT_MAX_AGE_MS) {
+                log(`${slot.label}: skipped (priced ${Math.round((Date.now() - slot.result.at) / 60000)} min ago)`);
+                continue;
+            }
             try {
                 slot.result = await priceSlot(slot);
                 slot.result.at = Date.now();
