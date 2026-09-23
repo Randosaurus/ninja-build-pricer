@@ -1036,6 +1036,19 @@ function skipSlot() {
     setTimeout(advanceCollect, 300);
 }
 
+// ninja may reuse the same dialog DOM node for the next item instead of creating a fresh one
+// (seen when closing and reopening in quick succession, e.g. repeated edits). Its old
+// data-nbp-* tracking would then wrongly look like it still belongs to the previous slot, so
+// onLinkClick's check fails, our own preventDefault never runs, and ninja's link opens the
+// real trade site untouched - burning real rate-limit budget outside our own tracking.
+function forgetTrackedDialog() {
+    const dialog = document.querySelector('[role="dialog"][data-nbp-slot]');
+    if (!dialog) return;
+    dialog.removeAttribute('data-nbp-slot');
+    dialog.removeAttribute('data-nbp-user');
+    delete dialog.dataset.nbpChecked;
+}
+
 // Always continues with the lowest slot that is not done yet, so slots the user
 // already handled by hand are never opened a second time.
 function nextSlot() {
@@ -1046,6 +1059,7 @@ function nextSlot() {
     awaitingDialog = true;
     awaitingSince = Date.now();
     openedByUser = false;
+    forgetTrackedDialog();
     slotButtons()[index].click();
 }
 
@@ -1070,6 +1084,7 @@ function editSlot(slot) {
     syncButtons();
     renderTable();
     log(`Editing: ${slot.label}. Pick the mods, then click "Add to list" or "Skip".`);
+    forgetTrackedDialog();
     slotButtons()[slot.index].click();
 }
 
