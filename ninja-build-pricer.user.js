@@ -318,7 +318,10 @@ const LOG_MIN = 60;
 
 function restoreLogHeight() {
     const height = readJson('nbp:logHeight');
-    if (height) ui.log.style.height = `${clamp(height, LOG_MIN, Math.max(LOG_MIN, ui.panel.offsetHeight - 260))}px`;
+    // The panel is still display:none at this point (offsetHeight would read 0); its inline
+    // style height is set either way, by restorePanelSize() just before this or the default.
+    const panelHeight = parseFloat(ui.panel.style.height) || ui.panel.offsetHeight;
+    if (height) ui.log.style.height = `${clamp(height, LOG_MIN, Math.max(LOG_MIN, panelHeight - 260))}px`;
 }
 
 function startLogResize(event) {
