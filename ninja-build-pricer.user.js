@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.4
+// @version      1.3
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -73,8 +73,7 @@ let rates = {};                // currency code -> value in chaos, from poe.ninj
 let ratesAt = 0;               // when `rates` were fetched (ms)
 let collecting = false;
 let revisit = new Set();       // skipped or removed slots that this run goes through again; they stay skipped until added
-let collectMode = null;        // 'manual' (COLLECT 1 BY 1: the user picks the mods), 'all' (COLLECT ALL: ninja's default mods),
-                                // or 'edit' (re-picking one already-collected slot from the results table)
+let collectMode = null;        // 'manual' (COLLECT 1 BY 1: the user picks the mods) or 'all' (COLLECT ALL: ninja's default mods)
 let collectIndex = -1;         // slot button whose item window is being worked on
 let skipped = [];              // slot indices the user skipped; with the saved queries they count as done
 let awaitingDialog = false;    // true from clicking a slot button until its item window is marked
@@ -215,7 +214,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.4', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.3', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -483,15 +482,11 @@ function renderTable() {
             style: 'color:inherit; text-decoration:underline dotted;',
         })));
     const removeCell = (slot) => {
-        const edit = el('span', { textContent: '✎', title: 'Edit', style: 'cursor:pointer; color:#9ca3af; padding:2px 6px; border-radius:4px;' });
-        edit.onmouseenter = () => { edit.style.color = '#3b82f6'; };
-        edit.onmouseleave = () => { edit.style.color = '#9ca3af'; };
-        edit.onclick = () => editSlot(slot);
-        const x = el('span', { textContent: '✕', title: 'Remove', style: 'cursor:pointer; color:#9ca3af; padding:2px 6px; border-radius:4px;' });
+        const x = el('span', { textContent: '✕', style: 'cursor:pointer; color:#9ca3af; padding:2px 6px; border-radius:4px;' });
         x.onmouseenter = () => { x.style.color = '#ef4444'; };
         x.onmouseleave = () => { x.style.color = '#9ca3af'; };
         x.onclick = () => removeSlot(slot);
-        return el('td', { style: `padding:6px 4px; text-align:center; ${running || collecting ? 'pointer-events:none; opacity:.4;' : ''}` }, edit, x);
+        return el('td', { style: `padding:6px 4px; text-align:center; ${running ? 'pointer-events:none; opacity:.4;' : ''}` }, x);
     };
     const table = el('table', { style: 'width:100%; border-collapse:collapse; font-size:15px;' });
     table.append(el('tr', { style: 'color:#9ca3af; text-align:left;' },
@@ -838,13 +833,7 @@ function ensureOverlayBar() {
     }
     const dialog = collecting ? document.querySelector('[role="dialog"][data-nbp-slot]') : null;
     const link = dialog && itemLink(dialog);
-    if (!link) {
-        if (existing) existing.remove();
-        // The tracked window is gone without going through Skip/Add to list/Finish (closed some
-        // other way, e.g. ninja's own close button) - do not stay stuck in COLLECTING forever.
-        if (collecting && !awaitingDialog) finishCollect(true);
-        return;
-    }
+    if (!link) { if (existing) existing.remove(); return; }
     if (!dialog.dataset.nbpChecked) {
         dialog.dataset.nbpChecked = '1';
         if (isTrinket(dialog, link)) {
@@ -916,7 +905,7 @@ function onLinkClick(event) {
     event.stopPropagation();
     if (!saveSlot(dialog, link)) return;
     closeModal();
-    setTimeout(advanceCollect, 400);
+    setTimeout(nextSlot, 400);
 }
 
 // Stores the query behind the item's trade link for the current slot. Returns false when it cannot be read.
@@ -963,7 +952,7 @@ function onHotkey(event) {
     if (!link || dialog.getAttribute('data-nbp-slot') !== String(collectIndex)) return;
     if (!saveSlot(dialog, link)) return;
     closeModal();
-    setTimeout(advanceCollect, 400);
+    setTimeout(nextSlot, 400);
 }
 
 function restorableSlots() {
@@ -1020,11 +1009,10 @@ function startCollect(mode = 'manual') {
 function skipSlot() {
     if (!collecting || collectIndex < 0) return;
     revisit.delete(collectIndex);
-    // Skipping an edit abandons it and keeps the slot's existing query, it is not a fresh skip.
-    if (!slots.some((s) => s.index === collectIndex) && !skipped.includes(collectIndex)) skipped.push(collectIndex);
+    if (!skipped.includes(collectIndex)) skipped.push(collectIndex);
     saveState();
     closeModal();
-    setTimeout(advanceCollect, 300);
+    setTimeout(nextSlot, 300);
 }
 
 // Always continues with the lowest slot that is not done yet, so slots the user
@@ -1038,30 +1026,6 @@ function nextSlot() {
     awaitingSince = Date.now();
     openedByUser = false;
     slotButtons()[index].click();
-}
-
-// After saving or skipping: an edit (re-picking one already-collected slot) is done right
-// away, a normal collect run keeps going through the rest of the slots.
-function advanceCollect() {
-    if (collectMode === 'edit') { finishCollect(true); return; }
-    nextSlot();
-}
-
-// Re-opens one already-collected slot's item window so its mods can be picked again;
-// saving overwrites the slot, GET PRICES then only re-prices this one (see saveSlot/skip-fresh).
-function editSlot(slot) {
-    if (collecting || running) return;
-    collecting = true;
-    collectMode = 'edit';
-    collectIndex = slot.index;
-    awaitingDialog = true;
-    awaitingSince = Date.now();
-    openedByUser = false;
-    setStatus('COLLECTING', '#10b981', '#fff');
-    syncButtons();
-    renderTable();
-    log(`Editing: ${slot.label}. Pick the mods, then click "Add to list" or "Skip".`);
-    slotButtons()[slot.index].click();
 }
 
 // `silent` is for CLEAR, which prints its own message.
