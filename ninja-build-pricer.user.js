@@ -1211,7 +1211,7 @@ function noteResponse(url, res) {
         ...parseRateRules(res.headers['x-rate-limit-account'], res.headers['x-rate-limit-account-state']),
     ];
     if (windows.length) entry.windows = windows;
-    console.debug('[ninja-build-pricer] rate headers', {
+    console.log('[ninja-build-pricer] rate headers', {
         bucket: bucketOf(url),
         ip: res.headers['x-rate-limit-ip'], ipState: res.headers['x-rate-limit-ip-state'],
         account: res.headers['x-rate-limit-account'], accountState: res.headers['x-rate-limit-account-state'],
