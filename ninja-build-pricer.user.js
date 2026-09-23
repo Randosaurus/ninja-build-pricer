@@ -70,6 +70,7 @@ let filter = { gear: true, tree: true, gems: true, flasks: true };
 let cats = {};                 // slot index -> category, known once the slot's window was opened
 let gemsOff = [];              // gem keys (name, level, quality, corrupted) the user unticked in the list
 const folds = { gear: true, tree: true, gems: false, flasks: true }; // which groups of the table are unfolded (not saved)
+let sortBy = 'median';         // 'median' or 'lowest': which column each group's rows are sorted by (not saved)
 let rates = {};                // currency code -> value in chaos, from poe.ninja's economy
 let ratesAt = 0;               // when `rates` were fetched (ms)
 let collecting = false;
@@ -495,8 +496,19 @@ function renderTable() {
         return el('td', { style: `padding:6px 4px; text-align:center; ${running || collecting ? 'pointer-events:none; opacity:.4;' : ''}` }, edit, x);
     };
     const table = el('table', { style: 'width:100%; border-collapse:collapse; font-size:15px;' });
+    // Median/Lowest headers pick which column each group's rows below are sorted by.
+    const sortHeader = (key, label) => {
+        const th = el('th', {
+            textContent: sortBy === key ? `${label} ▾` : label,
+            style: `padding:6px 8px; cursor:pointer; user-select:none; ${sortBy === key ? 'color:#e1e7ec;' : ''}`,
+        });
+        th.onclick = () => { sortBy = key; renderTable(); };
+        return th;
+    };
     table.append(el('tr', { style: 'color:#9ca3af; text-align:left;' },
-        ...['Item', 'Median', 'Lowest', 'Listings', 'Share', ''].map((t) => el('th', { textContent: t, style: 'padding:6px 8px;' }))));
+        el('th', { textContent: 'Item', style: 'padding:6px 8px;' }),
+        sortHeader('median', 'Median'), sortHeader('lowest', 'Lowest'),
+        ...['Listings', 'Share', ''].map((t) => el('th', { textContent: t, style: 'padding:6px 8px;' }))));
 
     // A group's header row: click to fold. Its box ticks or unticks every entry of the group at once (a dash when
     // only some are ticked). Returns whether the group is unfolded.
@@ -539,7 +551,7 @@ function renderTable() {
                 },
             });
         if (!open) continue;
-        const sorted = [...list].sort((a, b) => ((b.result && b.result.median) || -1) - ((a.result && a.result.median) || -1));
+        const sorted = [...list].sort((a, b) => ((b.result && b.result[sortBy]) || -1) - ((a.result && a.result[sortBy]) || -1));
         for (const slot of sorted) {
             const r = slot.result;
             const on = slotOn(slot);
