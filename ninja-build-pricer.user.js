@@ -1211,14 +1211,23 @@ function noteResponse(url, res) {
         ...parseRateRules(res.headers['x-rate-limit-account'], res.headers['x-rate-limit-account-state']),
     ];
     if (windows.length) entry.windows = windows;
+    console.debug('[ninja-build-pricer] rate headers', {
+        bucket: bucketOf(url),
+        ip: res.headers['x-rate-limit-ip'], ipState: res.headers['x-rate-limit-ip-state'],
+        account: res.headers['x-rate-limit-account'], accountState: res.headers['x-rate-limit-account-state'],
+        parsedWindows: windows, ownSentBefore: entry.sent.length,
+    });
     // The server's `used` count also covers requests we didn't send ourselves (e.g. the Trend
     // Catcher running on the same IP). Back-fill the gap as sends "now" so budgetWait sees it too.
+    // All windows are measured against the SAME untouched history first, then the largest gap is
+    // filled once - filling per window as it is walked would let one window's fill count towards
+    // the next, inflating a shared 60s window's cap and account's cap into each other.
     const now = Date.now();
-    for (const w of windows) {
+    const missing = Math.max(0, ...windows.map((w) => {
         const ownSent = entry.sent.filter((t) => now - t < w.period * 1000).length;
-        const missing = w.used - ownSent;
-        if (missing > 0) entry.sent.push(...Array(missing).fill(now));
-    }
+        return w.used - ownSent;
+    }));
+    if (missing > 0) entry.sent.push(...Array(missing).fill(now));
     if (res.status === 429) {
         const retry = Number(res.headers['retry-after']);
         entry.blockedUntil = Date.now() + (Number.isFinite(retry) ? retry : 60) * 1000;
