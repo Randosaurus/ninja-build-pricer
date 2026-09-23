@@ -56,6 +56,7 @@ const MIN_GAP_MS = 3000;       // minimum spacing between any two trade requests
 const PRICE_SAMPLE = 10;       // the fetch endpoint returns at most 10 listings per call
 const LONG_WINDOW_S = 21600;   // 6h window: never worth waiting out, abort the run instead
 const MAX_WAIT_S = 180;        // longest single wait before a request
+const BACKFILL_MAX_PERIOD_S = 300; // only back-fill windows this short as "used just now" (see noteResponse)
 
 // ── state ───────────────────────────────────────────────────────────
 let slots = [];                // [{ index, label, league, query, result }]
@@ -1211,16 +1212,16 @@ function noteResponse(url, res) {
         ...parseRateRules(res.headers['x-rate-limit-account'], res.headers['x-rate-limit-account-state']),
     ];
     if (windows.length) entry.windows = windows;
-    log(`RATE ${bucketOf(url)} ip=${res.headers['x-rate-limit-ip']} ipState=${res.headers['x-rate-limit-ip-state']} `
-        + `account=${res.headers['x-rate-limit-account']} accountState=${res.headers['x-rate-limit-account-state']} `
-        + `ownSentBefore=${entry.sent.length}`);
     // The server's `used` count also covers requests we didn't send ourselves (e.g. the Trend
     // Catcher running on the same IP). Back-fill the gap as sends "now" so budgetWait sees it too.
+    // Only for short windows: a gap in a multi-hour window very likely comes from earlier in that
+    // window, not from this instant, and back-filling it as "now" would make it look like it just
+    // happened, which then wrongly saturates every shorter window too (they all cover "now").
     // All windows are measured against the SAME untouched history first, then the largest gap is
     // filled once - filling per window as it is walked would let one window's fill count towards
     // the next, inflating a shared 60s window's cap and account's cap into each other.
     const now = Date.now();
-    const missing = Math.max(0, ...windows.map((w) => {
+    const missing = Math.max(0, ...windows.filter((w) => w.period <= BACKFILL_MAX_PERIOD_S).map((w) => {
         const ownSent = entry.sent.filter((t) => now - t < w.period * 1000).length;
         return w.used - ownSent;
     }));
