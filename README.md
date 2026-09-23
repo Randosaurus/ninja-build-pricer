@@ -21,6 +21,7 @@ The list shows the median price, the lowest price and the share of the total for
 
 * **What to collect/price:** Gear, Jewels, Flasks, Gems. Unticked categories are skipped when collecting and when pricing.
 * **Checkbox** on an entry: include it in GET PRICES and in the total. The checkbox in the header of a group does this for all its entries.
+* **✎** re-opens an entry's item window to pick its mods again, overwriting it.
 * **✕** removes an entry.
 * The item name opens its search on the trade site.
 * Skipped or removed items can be added again: COLLECT 1 BY 1 goes through them again, COLLECT ALL asks whether to add them.
