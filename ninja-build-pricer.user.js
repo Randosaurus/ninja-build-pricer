@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.7.1
+// @version      1.7.2
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -56,7 +56,6 @@ const MIN_GAP_MS = 3000;       // minimum spacing between any two trade requests
 const PRICE_SAMPLE = 10;       // the fetch endpoint returns at most 10 listings per call
 const LONG_WINDOW_S = 21600;   // 6h window: never worth waiting out, abort the run instead
 const MAX_WAIT_S = 180;        // longest single wait before a request
-const BACKFILL_MAX_PERIOD_S = 300; // only back-fill windows this short as "used just now" (see noteResponse)
 
 // ── state ───────────────────────────────────────────────────────────
 let slots = [];                // [{ index, label, league, query, result }]
@@ -225,7 +224,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.7.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.7.2', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -1359,19 +1358,26 @@ function noteResponse(url, res) {
         limitsLogged.add(bucketOf(url));
         log(`Limits (${bucketOf(url)}): ${shown}`);
     }
-    // The server's `used` count also covers requests we didn't send ourselves (e.g. the Trend
-    // Catcher running on the same IP). Back-fill the gap as sends "now" so budgetWait sees it too.
-    // Only for short windows: a gap in a multi-hour window very likely comes from earlier in that
-    // window, not from this instant, and back-filling it as "now" would make it look like it just
-    // happened, which then wrongly saturates every shorter window too (they all cover "now").
-    // All windows are measured against the SAME untouched history first, then the largest gap is
-    // filled once - filling per window as it is walked would let one window's fill count towards
-    // the next, inflating a shared 60s window's cap and account's cap into each other.
-    const missing = Math.max(0, ...windows.filter((w) => w.period <= BACKFILL_MAX_PERIOD_S).map((w) => {
-        const ownSent = entry.sent.filter((t) => now - t < w.period * 1000).length;
-        return w.used - ownSent;
-    }));
-    if (missing > 0) entry.sent.push(...Array(missing).fill(now));
+    // The server's `used` count also covers requests we didn't send ourselves (the Trend Catcher on the same
+    // IP, another tab, a search on the trade site). Those go into our history too, so budgetWait sees them -
+    // but only into the window where the server really counts them. Going from the shortest window to the
+    // longest: what the server counts in a window beyond our own sends and the fills already made for shorter
+    // windows is new, and happened somewhere in that window but not in the next shorter one (else that one
+    // would count it). It is placed right at the edge of that shorter window: as old as possible for the
+    // longer window to count it, so it also leaves the shorter windows at once. Placing every gap "now"
+    // would make all shorter windows look full as well, and the run would wait for nothing.
+    const byPeriod = [...windows].sort((a, b) => a.period - b.period);
+    const fills = []; // measured against the history as it is now, added only afterwards
+    let filled = 0;
+    for (const w of byPeriod) {
+        const own = entry.sent.filter((t) => now - t < w.period * 1000).length;
+        const need = w.used - own - filled;
+        if (need <= 0) continue;
+        const shorter = byPeriod.filter((x) => x.period < w.period).map((x) => x.period);
+        fills.push(...Array(need).fill(now - Math.max(0, ...shorter) * 1000));
+        filled += need;
+    }
+    entry.sent.push(...fills);
     if (res.status === 429) {
         const retry = Number(res.headers['retry-after']);
         entry.blockedUntil = Date.now() + (Number.isFinite(retry) ? retry : 60) * 1000;
