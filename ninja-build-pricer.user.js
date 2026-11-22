@@ -733,8 +733,14 @@ function exportList() {
     const d = new Date();
     const pad = (n) => String(n).padStart(2, '0');
     const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
-    const slug = location.pathname.replace(/^\/|\/$/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80);
-    const fileName = `ninja-build-pricer_${slug}_${stamp}.txt`;
+    // Build pages look like /poe1/builds/<league>/character/<account>/<character>: the name is game, account, character.
+    const parts = location.pathname.split('/').filter(Boolean).map((p) => {
+        try { return decodeURIComponent(p); } catch (e) { return p; }
+    });
+    const at = parts.indexOf('character');
+    const who = (at >= 0 ? parts.slice(at + 1) : parts.slice(2)).slice(0, 2);
+    const fileName = [`build-price`, GAME, ...who, stamp]
+        .map((p) => p.replace(/[^\p{L}\p{N}._-]+/gu, '_')).join('_') + '.txt';
     // The byte order mark lets older Windows editors read the file as UTF-8 (item names have letters like ö).
     const url = URL.createObjectURL(new Blob(['﻿', exportText()], { type: 'text/plain;charset=utf-8' }));
     const link = el('a', { href: url, download: fileName, style: 'display:none;' });
