@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.6.1
+// @version      1.7
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -225,7 +225,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.6.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.7', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -1560,11 +1560,32 @@ function gemRows() {
 const fireMouse = (node, types) => types.forEach((type) => node.dispatchEvent(
     new MouseEvent(type, { bubbles: true, cancelable: true })));
 
-// null when no tooltip showed up
-async function gemTooltipCorrupted(row, name, tries = 10) {
+// The level and quality in the Skills list include bonuses from other items (global modifiers) and from the
+// socket colour. The tooltip splits them up: "21 Levels from Gem", "+7 Levels from Global Modifiers",
+// "20% Quality from Gem", "+10% Quality from Socket Colour". Only the gem's own level and quality count for
+// its price. Without such lines there are no bonuses and "Level:" / "Quality:" are the gem's own values.
+// A value that is not in the text is null.
+function gemOwnState(text) {
+    const number = (pattern) => {
+        const match = pattern.exec(text);
+        return match ? Number(match[1]) : null;
+    };
+    let level = number(/(\d+)\s+Levels?\s+from\s+Gem/i);
+    if (level === null) level = number(/\bLevel:\s*(\d+)/i);
+    let quality = number(/(\d+)%\s*Quality\s+from\s+Gem/i);
+    if (quality === null) {
+        // Quality only from bonuses (e.g. the socket colour): take those lines off the total.
+        quality = number(/\bQuality:\s*(\d+)/i);
+        if (quality !== null) for (const bonus of text.matchAll(/\+(\d+)%\s*Quality\s+from\s/gi)) quality -= Number(bonus[1]);
+    }
+    return { level, quality: quality === null ? null : Math.max(0, quality) };
+}
+
+// { corrupted, level, quality } read from the gem's tooltip, or null when no tooltip showed up
+async function gemTooltip(row, name, tries = 10) {
     fireMouse(row, ['pointerover', 'mouseover', 'mouseenter', 'pointerenter', 'mousemove']);
-    let corrupted = null;
-    for (let i = 0; i < tries && corrupted === null; i++) {
+    let info = null;
+    for (let i = 0; i < tries && info === null; i++) {
         await sleep(80);
         const tip = [...document.querySelectorAll('div')]
             // Size limits only keep the search away from big page containers. A Vaal gem's tooltip holds two
@@ -1572,11 +1593,16 @@ async function gemTooltipCorrupted(row, name, tries = 10) {
             .filter((d) => d !== row && !row.contains(d) && !d.contains(row) && d.children.length < 150
                 && d.textContent.length < 4000 && /Level:\s*\d+/.test(d.textContent) && d.textContent.includes(name))
             .sort((a, b) => a.textContent.length - b.textContent.length)[0];
-        if (tip) corrupted = tip.innerText.split('\n').some((line) => line.trim() === 'Corrupted');
+        if (tip) {
+            info = {
+                corrupted: tip.innerText.split('\n').some((line) => line.trim() === 'Corrupted'),
+                ...gemOwnState(tip.innerText),
+            };
+        }
     }
     fireMouse(row, ['mouseout', 'mouseleave', 'pointerout', 'pointerleave']);
     await sleep(60);
-    return corrupted;
+    return info;
 }
 
 // PoE 2: every gem of the build is in the "Skills" section as an image whose alt text is its name. Only the
@@ -1642,10 +1668,16 @@ async function readGems() {
         if (stopRequested) return;
         // ninja adds notes in brackets to some rows, e.g. "Cast when Damage Taken Support (trigger)".
         const name = row.children[1].textContent.replace(/\s*\([^)]*\)\s*$/, '').trim();
-        const [level, quality = 0] = row.children[2].textContent.trim().split('/').map(Number);
-        let corrupted = await gemTooltipCorrupted(row, name);
-        if (corrupted === null) corrupted = await gemTooltipCorrupted(row, name, 30); // one more try, waiting longer
-        if (corrupted === null) {
+        // The numbers of the list include bonuses; the tooltip tells the gem's own level and quality (see gemOwnState).
+        let [level, quality = 0] = row.children[2].textContent.trim().split('/').map(Number);
+        let info = await gemTooltip(row, name);
+        if (!info) info = await gemTooltip(row, name, 30); // one more try, waiting longer
+        let corrupted;
+        if (info) {
+            corrupted = info.corrupted;
+            if (info.level !== null) level = info.level;
+            if (info.quality !== null) quality = info.quality;
+        } else {
             // Still no tooltip: only gems above the normal maximum are certainly corrupted.
             corrupted = level > 20 || quality > 20;
             guessed.push(`${name} ${level}/${quality}`);
