@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.5
+// @version      1.6
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -201,7 +201,15 @@ function buildUi() {
         textContent: 'Gem prices come from poe.ninja and are not checked live against the trade API.',
         style: 'color:#6b7280; font-size:13px; display:none;',
     });
-    ui.rateBlock = el('div', { style: 'display:flex; flex-direction:column; gap:18px;' }, ui.rateLine, ui.gemNote);
+    ui.exportBtn = el('button', {
+        textContent: 'EXPORT',
+        title: 'Save the list with all prices as a .txt file',
+        style: 'background:#374151; color:#e1e7ec; border:none; padding:5px 12px; border-radius:5px; ' +
+               'font:bold 13px sans-serif; cursor:pointer; flex:none;',
+    });
+    ui.rateBlock = el('div', { style: 'display:flex; flex-direction:column; gap:18px;' },
+        el('div', { style: 'display:flex; align-items:center; justify-content:space-between; gap:12px;' }, ui.rateLine, ui.exportBtn),
+        ui.gemNote);
     ui.table = el('div', { style: 'overflow-y:auto; flex:1; min-height:140px; background:#090a0f; border:1px solid #1f2937; border-radius:6px;' });
     // A bar between the list and the log: drag it to give one of them more room.
     ui.splitter = el('div', {
@@ -217,7 +225,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.5', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.6', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -249,6 +257,7 @@ function buildUi() {
     ui.collect.onclick = () => (collecting ? finishCollect() : startCollect('manual'));
     ui.collectAll.onclick = () => (collecting ? finishCollect() : startCollect('all'));
     ui.skip.onclick = skipSlot;
+    ui.exportBtn.onclick = exportList;
     ui.run.onclick = runAll;
     ui.stop.onclick = () => { stopRequested = true; log('Stop requested, finishing the current request...', 'warn'); };
     ui.clear.onclick = () => {
@@ -363,10 +372,13 @@ function renderRateLine() {
         ui.rateLine.textContent = 'Rates: not loaded yet';
         return;
     }
-    const d = new Date(ratesAt);
+    ui.rateLine.textContent = `1 div = ${Math.round(rates.divine).toLocaleString('en-US')} ${CFG.unit} (last fetched ${fmtDateTime(ratesAt)})`;
+}
+
+function fmtDateTime(ms) {
+    const d = new Date(ms);
     const pad = (n) => String(n).padStart(2, '0');
-    const when = `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    ui.rateLine.textContent = `1 div = ${Math.round(rates.divine).toLocaleString('en-US')} ${CFG.unit} (last fetched ${when})`;
+    return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function log(message, level = 'info') {
@@ -631,6 +643,106 @@ function appendGems(groupHeader, cell, tick, shareOf, table) {
             cell(r && r.chaos && on ? shareOf(r.chaos) : '-'),
             cell('')));
     }
+}
+
+// ── export ──────────────────────────────────────────────────────────
+// The list with all prices as a plain text file: a backup, in case CLEAR or a wiped browser store takes the
+// saved results away. It has the same groups, order and sums as the list in the panel; a category whose box is
+// unticked is still in the file, but marked and left out of the total.
+function exportText() {
+    const sumOf = (list, key) => list.reduce((sum, s) => sum + ((s.result && s.result[key]) || 0), 0);
+    const pricedOf = (list) => list.filter((s) => s.result && s.result.median != null);
+    const shownOn = slots.filter((s) => filter[slotCategory(s)] && slotOn(s));
+    const pricedShown = pricedOf(shownOn);
+    const gemTotal = filter.gems ? gemsSum() : 0;
+    const totalMedian = sumOf(pricedShown, 'median') + gemTotal;
+    const totalLowest = sumOf(pricedShown, 'lowest') + gemTotal;
+    const shareOf = (value) => (totalMedian ? `${Math.round((value / totalMedian) * 100)}%` : '-');
+
+    const rows = []; // { head, name, median, lowest, count, share }
+    const add = (head, name, median, lowest, count, share) => rows.push({ head, name, median, lowest, count, share });
+    for (const [cat, title] of CATEGORIES) {
+        const note = filter[cat] ? '' : ' - not counted';
+        if (cat === 'gems') {
+            if (!gems.length) continue;
+            const known = gemsPriced().length;
+            add(true, `${title} (${gems.length})${note}`, known ? fmtPrice(gemsSum()) : '-', '-',
+                known ? `${known}/${gems.filter(gemOn).length}` : '-', known && filter.gems ? shareOf(gemsSum()) : '-');
+            const sorted = [...gems].sort((a, b) => ((b.result && b.result.chaos) || -1) - ((a.result && a.result.chaos) || -1));
+            for (const gem of sorted) {
+                const r = gem.result;
+                const state = `${gem.level}/${gem.quality}${gem.corrupted ? 'c' : ''}`;
+                const name = GAME === 'poe2' ? ((r && r.name) || gem.name) : `${(r && r.name) || gem.name} ${state}`;
+                add(false, `${gemOn(gem) ? '[x]' : '[ ]'} ${name}${r && r.chaos && !r.exact ? ' ~' : ''}`,
+                    r && r.chaos ? fmtPrice(r.chaos) : 'no price', '-', r && r.chaos && r.count != null ? String(r.count) : '-',
+                    r && r.chaos && gemOn(gem) && filter.gems ? shareOf(r.chaos) : '-');
+            }
+            continue;
+        }
+        const list = slots.filter((s) => slotCategory(s) === cat);
+        if (!list.length) continue;
+        const priced = pricedOf(list.filter(slotOn));
+        add(true, `${title} (${list.length})${note}`, priced.length ? fmtPrice(sumOf(priced, 'median')) : '-',
+            priced.length ? fmtPrice(sumOf(priced, 'lowest')) : '-', `${priced.length}/${list.filter(slotOn).length}`,
+            priced.length && filter[cat] ? shareOf(sumOf(priced, 'median')) : '-');
+        const sorted = [...list].sort((a, b) => ((b.result && b.result[sortBy]) || -1) - ((a.result && a.result[sortBy]) || -1));
+        for (const slot of sorted) {
+            const r = slot.result;
+            const name = `${slotOn(slot) ? '[x]' : '[ ]'} ${slot.label}`;
+            if (!r) add(false, name, '-', '-', '-', '-');
+            else if (r.error) add(false, name, /rate limit|HTTP 429/i.test(r.error) ? 'rate limit' : 'no results', '-', '-', '-');
+            else if (r.median == null) add(false, name, 'no results', '-', '0', '-');
+            else add(false, name, fmtPrice(r.median), fmtPrice(r.lowest), `${r.used}/${r.total}`,
+                slotOn(slot) && filter[cat] ? shareOf(r.median) : '-');
+        }
+    }
+
+    const nameW = Math.max(4, ...rows.map((r) => r.name.length + (r.head ? 0 : 2)));
+    const line = (name, median, lowest, count, share) =>
+        `${name.padEnd(nameW)}  ${median.padStart(10)}  ${lowest.padStart(10)}  ${count.padStart(9)}  ${share.padStart(5)}`;
+    const times = [...slots, ...gems].map((x) => x.result && x.result.at).filter(Boolean);
+    const out = [
+        'Ninja Build Pricer - export',
+        `Build:     ${location.href.split('#')[0]}`,
+        `League:    ${(slots[0] && slots[0].league) || leagueCache.league || 'unknown'}`,
+        `Exported:  ${fmtDateTime(Date.now())}`,
+        times.length ? `Priced:    ${fmtDateTime(Math.min(...times))} - ${fmtDateTime(Math.max(...times))}` : 'Priced:    not yet',
+        rates.divine ? `Rates:     1 div = ${Math.round(rates.divine).toLocaleString('en-US')} ${CFG.unit} (fetched ${fmtDateTime(ratesAt)})` : 'Rates:     not loaded',
+        '',
+        'Median = median of the cheapest listings (up to 10), Lowest = the cheapest listing.',
+        '[x] = counted in the totals, [ ] = not counted.',
+        ...(gems.length ? ['Gem prices come from poe.ninja and are not checked live against the trade API.'] : []),
+        '',
+        line('Item', 'Median', 'Lowest', 'Listings', 'Share'),
+        '-'.repeat(nameW + 2 + 10 + 2 + 10 + 2 + 9 + 2 + 5),
+    ];
+    for (const row of rows) out.push(line(row.head ? row.name : `  ${row.name}`, row.median, row.lowest, row.count, row.share));
+    if (pricedShown.length || (filter.gems && gemsPriced().length)) {
+        out.push('-'.repeat(nameW + 2 + 10 + 2 + 10 + 2 + 9 + 2 + 5));
+        out.push(line(shownOn.length ? `Total (${pricedShown.length}/${shownOn.length} items priced)` : 'Total',
+            fmtPrice(totalMedian), fmtPrice(totalLowest), '', ''));
+    }
+    return out.join('\r\n') + '\r\n';
+}
+
+function exportList() {
+    if (!slots.length && !gems.length) {
+        log('Nothing to export yet.', 'warn');
+        return;
+    }
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+    const slug = location.pathname.replace(/^\/|\/$/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80);
+    const fileName = `ninja-build-pricer_${slug}_${stamp}.txt`;
+    // The byte order mark lets older Windows editors read the file as UTF-8 (item names have letters like ö).
+    const url = URL.createObjectURL(new Blob(['﻿', exportText()], { type: 'text/plain;charset=utf-8' }));
+    const link = el('a', { href: url, download: fileName, style: 'display:none;' });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    log(`Exported the list to ${fileName} (see your downloads folder).`);
 }
 
 // ── collecting: intercept ninja's "Search on Trade" links ───────────
@@ -1222,11 +1334,20 @@ function parseRateRules(limits, state) {
 
 function noteResponse(url, res) {
     const entry = budgetOf(bucketOf(url));
+    const now = Date.now();
+    // A restriction is kept as the moment it ends, not as the seconds the server named: those seconds are only
+    // true at the time of the answer, and waiting for them again and again would never end.
     const windows = [
         ...parseRateRules(res.headers['x-rate-limit-ip'], res.headers['x-rate-limit-ip-state']),
         ...parseRateRules(res.headers['x-rate-limit-account'], res.headers['x-rate-limit-account-state']),
-    ];
+    ].map((w) => ({ ...w, restrictedUntil: w.restricted > 0 ? now + w.restricted * 1000 : 0 }));
     if (windows.length) entry.windows = windows;
+    if (res.status === 429) {
+        // Which window was hit is only visible in these headers, so they go to the log.
+        const shown = ['retry-after', 'x-rate-limit-ip', 'x-rate-limit-ip-state', 'x-rate-limit-account', 'x-rate-limit-account-state']
+            .filter((name) => res.headers[name]).map((name) => `${name}=${res.headers[name]}`);
+        log(`Rate limit answer (${bucketOf(url)}): ${shown.join(' ') || 'no limit headers'}`, 'warn');
+    }
     // The server's `used` count also covers requests we didn't send ourselves (e.g. the Trend
     // Catcher running on the same IP). Back-fill the gap as sends "now" so budgetWait sees it too.
     // Only for short windows: a gap in a multi-hour window very likely comes from earlier in that
@@ -1235,7 +1356,6 @@ function noteResponse(url, res) {
     // All windows are measured against the SAME untouched history first, then the largest gap is
     // filled once - filling per window as it is walked would let one window's fill count towards
     // the next, inflating a shared 60s window's cap and account's cap into each other.
-    const now = Date.now();
     const missing = Math.max(0, ...windows.filter((w) => w.period <= BACKFILL_MAX_PERIOD_S).map((w) => {
         const ownSent = entry.sent.filter((t) => now - t < w.period * 1000).length;
         return w.used - ownSent;
@@ -1270,9 +1390,10 @@ function budgetWait(bucket) {
         }
     };
     for (const w of entry.windows) {
-        if (w.restricted) {
-            wait = Math.max(wait, w.restricted);
-            consider(w.restricted, `${bucket}: the server restricts the ${w.period}s window`);
+        if (w.restrictedUntil > now) {
+            const left = (w.restrictedUntil - now) / 1000;
+            wait = Math.max(wait, left);
+            consider(left, `${bucket}: the server restricts the ${w.period}s window`);
             continue;
         }
         const recent = entry.sent.filter((t) => now - t < w.period * 1000).sort((a, b) => a - b);

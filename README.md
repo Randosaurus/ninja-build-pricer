@@ -26,6 +26,7 @@ The list shows the median price, the lowest price and the share of the total for
 * The item name opens its search on the trade site.
 * Skipped or removed items can be added again: COLLECT 1 BY 1 goes through them again, COLLECT ALL asks whether to add them.
 * **CLEAR** empties the list of the current build.
+* **EXPORT** (next to the currency rate line) saves the list with all prices as a .txt file, as a backup. Unticked categories are included but marked and not counted in the total.
 
 ## Prices
 
