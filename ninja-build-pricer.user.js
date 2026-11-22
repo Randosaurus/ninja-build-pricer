@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.7
+// @version      1.7.1
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -225,7 +225,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.7', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.7.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -1322,6 +1322,7 @@ async function refreshRates(league) {
 // Logic follows the Trend Catcher's demand.py: read the limit headers, keep our own
 // send history per endpoint, wait until every window has room, and back off on 429.
 const budget = {};     // bucket -> { windows, blockedUntil, sent }
+const limitsLogged = new Set(); // buckets whose limit headers were already logged in this run
 let lastSentAt = 0;
 
 const bucketOf = (url) => (url.includes('/search/') ? 'search' : 'fetch');
@@ -1348,11 +1349,15 @@ function noteResponse(url, res) {
         ...parseRateRules(res.headers['x-rate-limit-account'], res.headers['x-rate-limit-account-state']),
     ].map((w) => ({ ...w, restrictedUntil: w.restricted > 0 ? now + w.restricted * 1000 : 0 }));
     if (windows.length) entry.windows = windows;
+    // Which windows exist and how full the server counts them is only visible in these headers, so they go to
+    // the log: once per run and request kind (the first answer), and with every 429.
+    const shown = ['retry-after', 'x-rate-limit-ip', 'x-rate-limit-ip-state', 'x-rate-limit-account', 'x-rate-limit-account-state']
+        .filter((name) => res.headers[name]).map((name) => `${name}=${res.headers[name]}`).join(' ') || 'no limit headers';
     if (res.status === 429) {
-        // Which window was hit is only visible in these headers, so they go to the log.
-        const shown = ['retry-after', 'x-rate-limit-ip', 'x-rate-limit-ip-state', 'x-rate-limit-account', 'x-rate-limit-account-state']
-            .filter((name) => res.headers[name]).map((name) => `${name}=${res.headers[name]}`);
-        log(`Rate limit answer (${bucketOf(url)}): ${shown.join(' ') || 'no limit headers'}`, 'warn');
+        log(`Rate limit answer (${bucketOf(url)}): ${shown}`, 'warn');
+    } else if (!limitsLogged.has(bucketOf(url))) {
+        limitsLogged.add(bucketOf(url));
+        log(`Limits (${bucketOf(url)}): ${shown}`);
     }
     // The server's `used` count also covers requests we didn't send ourselves (e.g. the Trend
     // Catcher running on the same IP). Back-fill the gap as sends "now" so budgetWait sees it too.
@@ -1750,6 +1755,7 @@ async function runAll() {
     if (!(await refreshRates(league))) return;
     running = true;
     stopRequested = false;
+    limitsLogged.clear();
     setStatus('RUNNING', '#3b82f6', '#fff');
     syncButtons();
     renderTable();
