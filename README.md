@@ -16,6 +16,7 @@ The list shows the median price, the lowest price and the share of the total for
 * **COLLECT ALL** adds all items with ninja's default mods. The default search is narrow, so some items return no results.
 * While COLLECT 1 BY 1 is running, ninja's own Trade button on an item adds that item.
 * Trinkets (Path of Exile 1) are ignored. Charms (Path of Exile 2) count as gear slots.
+* Builds with an Animated Guardian or a Mercenary (Path of Exile 1) get a box for each. Their items are priced in a group of their own.
 
 ## List
 

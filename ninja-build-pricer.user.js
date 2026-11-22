@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.7.2
+// @version      1.8
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -64,11 +64,24 @@ let gems = [];                 // [{ name, level, quality, corrupted, result }] 
 // and priced; an unticked one is skipped by both. Jewels (key "tree") = every jewel: base, cluster,
 // abyss and everything under "Other" (timeless jewels), Flasks = flasks and tinctures, Gear = everything
 // else in the equipment (a trinket is never collected).
-const CATEGORIES = [['gear', 'Gear'], ['tree', 'Jewels'], ['flasks', 'Flasks'], ['gems', 'Gems']];
-let filter = { gear: true, tree: true, gems: true, flasks: true };
+//
+// Builds with an Animated Guardian or a Mercenary show what they wear in a foldable block below the character's
+// equipment ("Animated Guardian: ...", "Mercenary: ..."). Each has its own category, with its own box in the panel
+// that only exists while the page has that block. The items are only on the page while the block is unfolded, so
+// collecting unfolds it by itself. Their slot numbers start at `base`, the character's at 0, so a number never
+// depends on which block happens to be open. The Wickerman block (Path of Exile 1, current league) is left out
+// completely: its items are never collected, whether open or not.
+const EXTRAS = [
+    { key: 'guardian', title: 'Animated Guardian', toggleText: 'Animated Guardian:', base: 1000 },
+    { key: 'mercenary', title: 'Mercenary', toggleText: 'Mercenary:', base: 2000 },
+];
+const IGNORED_BLOCKS = ['Wickerman:'];
+const CATEGORIES = [['gear', 'Gear'], ['tree', 'Jewels'], ['flasks', 'Flasks'],
+    ...EXTRAS.map((e) => [e.key, e.title]), ['gems', 'Gems']];
+let filter = { gear: true, tree: true, gems: true, flasks: true, guardian: true, mercenary: true };
 let cats = {};                 // slot index -> category, known once the slot's window was opened
 let gemsOff = [];              // gem keys (name, level, quality, corrupted) the user unticked in the list
-const folds = { gear: true, tree: true, gems: false, flasks: true }; // which groups of the table are unfolded (not saved)
+const folds = { gear: true, tree: true, gems: false, flasks: true, guardian: true, mercenary: true }; // which groups of the table are unfolded (not saved)
 let sortBy = 'median';         // 'median' or 'lowest': which column each group's rows are sorted by (not saved)
 let rates = {};                // currency code -> value in chaos, from poe.ninja's economy
 let ratesAt = 0;               // when `rates` were fetched (ms)
@@ -180,7 +193,7 @@ function buildUi() {
 
     ui.boxes = {};
     ui.filterRow = el('div', { style: 'display:flex; gap:22px; align-items:center; font-size:16px;' });
-    for (const [key, title] of CATEGORIES) {
+    const categoryBox = (key, title) => {
         const box = el('input', { type: 'checkbox', checked: filter[key] });
         box.style.cssText = 'width:18px; height:18px; cursor:pointer;';
         box.onchange = () => {
@@ -189,12 +202,19 @@ function buildUi() {
             renderTable();
         };
         ui.boxes[key] = box;
-        ui.filterRow.append(el('label', { style: 'display:flex; gap:6px; align-items:center; cursor:pointer;' }, box, title));
+        return el('label', { style: 'display:flex; gap:6px; align-items:center; cursor:pointer;' }, box, title);
+    };
+    for (const [key, title] of CATEGORIES) {
+        if (!EXTRAS.some((e) => e.key === key)) ui.filterRow.append(categoryBox(key, title));
     }
+    // A second row for the Guardian / Mercenary boxes, only there while the build has them (see syncExtras).
+    // Its own row, so the panel does not need to be wider for them.
+    ui.extraRow = el('div', { style: 'display:none; gap:10px 22px; flex-wrap:wrap; align-items:center; font-size:16px;' });
+    ui.extraBoxes = Object.fromEntries(EXTRAS.map((e) => [e.key, categoryBox(e.key, e.title)]));
 
     ui.filterBlock = el('div', { style: 'display:flex; flex-direction:column; gap:13px;' },
         el('div', { textContent: 'What to collect/price:', style: 'color:#9ca3af; font-size:14px; font-weight:bold;' }),
-        ui.filterRow);
+        ui.filterRow, ui.extraRow);
     ui.rateLine = el('div', { style: 'color:#9ca3af; font-size:14px;' });
     ui.gemNote = el('div', {
         textContent: 'Gem prices come from poe.ninja and are not checked live against the trade API.',
@@ -224,7 +244,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.7.2', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.8', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -759,8 +779,92 @@ const TRINKET_BASE = /thief.s trinket/i; // the only base type of the Trinket it
 
 const hrefOf = (link) => link.getAttribute('href') || link.dataset.nbpHref || '';
 
-const slotButtons = () => [...document.querySelectorAll('button[title="Search on Trade"]')]
-    .filter((b) => !b.closest('[role="dialog"]'));
+// ── the Guardian / Mercenary blocks ─────────────────────────────────
+// A block is a wrapper with a toggle button ("Animated Guardian: item, item, ..." with aria-expanded) and,
+// while unfolded, the grid of its items under it.
+const findToggle = (toggleText) => [...document.querySelectorAll('button[aria-expanded]')]
+    .find((b) => b.textContent.trim().startsWith(toggleText) && !b.closest('#nbp-panel')) || null;
+const blockOf = (extra) => {
+    const toggle = findToggle(extra.toggleText);
+    return toggle && toggle.parentElement;
+};
+// Every block of the page, the ignored ones too: what is inside belongs to none of the character's slots.
+const allBlocks = () => [
+    ...EXTRAS.map((extra) => ({ extra, node: blockOf(extra) })),
+    ...IGNORED_BLOCKS.map((text) => {
+        const toggle = findToggle(text);
+        return { extra: null, node: toggle && toggle.parentElement };
+    }),
+].filter((b) => b.node);
+const extraOfButton = (button) => {
+    const block = allBlocks().find((b) => b.extra && b.node.contains(button));
+    return block ? block.extra : null;
+};
+const extraOfIndex = (index) => EXTRAS.find((e) => index >= e.base && index < e.base + 1000) || null;
+// Whether a block's category exists for this build: its block is on the page, or items of it are saved.
+const extraPresent = (extra) => !!blockOf(extra) || slots.some((s) => s.category === extra.key);
+const inBlock = (node) => allBlocks().some((b) => b.node.contains(node));
+
+// Slot number -> "Search on Trade" button. The character's slots are 0, 1, 2, ... in page order; the items of a
+// block are base + position inside the block, and only there while that block is unfolded. So the list has
+// gaps: use forEach / indexOf / [index], not length. Items of the Wickerman are left out.
+function slotButtons() {
+    const list = [];
+    const blocks = allBlocks();
+    const inBlocks = [];
+    let own = 0;
+    for (const button of document.querySelectorAll('button[title="Search on Trade"]')) {
+        if (button.closest('[role="dialog"]')) continue;
+        const block = blocks.find((b) => b.node.contains(button));
+        if (!block) list[own++] = button;
+        else if (block.extra) inBlocks.push([block.extra, button]);
+    }
+    const counts = {};
+    for (const [extra, button] of inBlocks) {
+        counts[extra.key] = (counts[extra.key] || 0) + 1;
+        list[extra.base + counts[extra.key] - 1] = button;
+    }
+    return list;
+}
+const countButtons = () => slotButtons().filter(Boolean).length;
+
+// Unfolds a block (when it is folded) and waits until its buttons are on the page. What this
+// function unfolded is folded again by foldOpenedBlocks when collecting ends.
+const openedBlocks = new Set();
+async function openBlock(extra) {
+    const toggle = findToggle(extra.toggleText);
+    if (!toggle) return false;
+    const hasButtons = () => slotButtons().some((_, index) => extraOfIndex(index) === extra);
+    if (toggle.getAttribute('aria-expanded') !== 'true') {
+        toggle.click();
+        openedBlocks.add(extra.key);
+        for (let i = 0; i < 25 && !hasButtons(); i++) await sleep(100);
+    }
+    return hasButtons();
+}
+
+function foldOpenedBlocks() {
+    if (collecting || starting) return; // the next run needs them open; its end folds them
+    for (const key of openedBlocks) {
+        const extra = EXTRAS.find((e) => e.key === key);
+        const toggle = extra && findToggle(extra.toggleText);
+        if (toggle && toggle.getAttribute('aria-expanded') === 'true') toggle.click();
+    }
+    openedBlocks.clear();
+}
+
+// The second row of boxes: one per block the page has right now. Checked every 300 ms, because ninja draws
+// the page a little at a time and the user can open another build without a reload.
+let extraSignature = '';
+function syncExtras() {
+    const present = EXTRAS.filter(extraPresent);
+    const signature = present.map((e) => e.key).join(',');
+    if (signature === extraSignature) return;
+    extraSignature = signature;
+    ui.extraRow.textContent = '';
+    for (const extra of present) ui.extraRow.append(ui.extraBoxes[extra.key]);
+    ui.extraRow.style.display = present.length ? 'flex' : 'none';
+}
 
 // A slot is done once its query is saved or the user skipped it.
 const isHandled = (index) => (skipped.includes(index) && !revisit.has(index)) || slots.some((s) => s.index === index);
@@ -788,6 +892,9 @@ function sectionHeading(button) {
 }
 function preCategory(button) {
     if (!button) return null;
+    // Everything a Guardian or Mercenary wears is that block's category, its abyss jewels included.
+    const extra = extraOfButton(button);
+    if (extra) return extra.key;
     if (/jewel|^other$/i.test(sectionHeading(button))) return 'tree';
     const area = slotArea(button);
     if (/flask/i.test(area)) return 'flasks'; // PoE 1: Flasks, PoE 2: LifeFlask and ManaFlask
@@ -812,9 +919,9 @@ const isFilteredOut = (index, button) => {
     const cat = cats[index] || preCategory(button);
     return !!cat && !filter[cat];
 };
-// Slots are collected by category in the order of the panel (gear, jewels, flasks), inside a category
+// Slots are collected by category in the order of the panel (gear, jewels, flasks, Guardian, Mercenary), inside a category
 // in the order of the page; the page itself lists the flasks before the jewels.
-const COLLECT_ORDER = { gear: 0, tree: 1, flasks: 2 };
+const COLLECT_ORDER = { gear: 0, tree: 1, flasks: 2, guardian: 3, mercenary: 4 };
 const nextUnhandled = () => {
     let best = -1;
     let bestRank = Infinity;
@@ -957,6 +1064,7 @@ function restoreLinks() {
 //  - puts Skip / Finish next to it, built with ninja's own button style (same look and hover).
 // They live inside the item window: a click outside it would only close the window.
 function ensureOverlayBar() {
+    syncExtras();
     if (!collecting) restoreLinks();
     const existing = document.getElementById('nbp-overlay-bar');
     if (collecting && awaitingDialog) {
@@ -1111,20 +1219,34 @@ function onHotkey(event) {
 function restorableSlots() {
     const buttons = slotButtons();
     return skipped.filter((index) => {
-        if (index >= buttons.length || slots.some((s) => s.index === index) || cats[index] === 'trinket') return false;
+        if (!buttons[index] || slots.some((s) => s.index === index) || cats[index] === 'trinket') return false;
         const cat = cats[index] || preCategory(buttons[index]);
         return !cat || filter[cat];
     });
 }
 
-function startCollect(mode = 'manual') {
-    if (!filter.gear && !filter.tree && !filter.flasks) {
+let starting = false; // while the blocks are being unfolded, a second click must not start a second run
+
+async function startCollect(mode = 'manual') {
+    if (starting || collecting || running) return;
+    const extraKeys = EXTRAS.filter(extraPresent).map((e) => e.key);
+    if (!['gear', 'tree', 'flasks', ...extraKeys].some((key) => filter[key])) {
         log(filter.gems ? 'Gems need no collecting. Press GET PRICES.' : 'Tick at least one category first.', 'warn');
         return;
     }
-    const total = slotButtons().length;
+    // The items of a Guardian or Mercenary are only on the page while its block is unfolded.
+    starting = true;
+    try {
+        for (const extra of EXTRAS) {
+            if (filter[extra.key] && blockOf(extra)) await openBlock(extra);
+        }
+    } finally {
+        starting = false;
+    }
+    const total = countButtons();
     if (!total) {
         log('No item slots found on this page.', 'error');
+        foldOpenedBlocks();
         return;
     }
     revisit = new Set();
@@ -1139,6 +1261,7 @@ function startCollect(mode = 'manual') {
         } else {
             // Nothing to add at all: say so. A "no" to the question needs no message.
             if (!back.length) log('All slots of the ticked categories added. Tick another category or press CLEAR to start over.', 'warn');
+            foldOpenedBlocks();
             return;
         }
     }
@@ -1193,7 +1316,13 @@ function nextSlot() {
     awaitingSince = Date.now();
     openedByUser = false;
     forgetTrackedDialog();
-    slotButtons()[index].click();
+    const button = slotButtons()[index];
+    if (!button) {
+        // e.g. the user folded a block while collecting
+        log(`Slot ${index + 1} is not on the page any more, stopping.`, 'warn');
+        return finishCollect(true);
+    }
+    button.click();
 }
 
 // After saving or skipping: an edit (re-picking one already-collected slot) is done right
@@ -1205,8 +1334,23 @@ function advanceCollect() {
 
 // Re-opens one already-collected slot's item window so its mods can be picked again;
 // saving overwrites the slot, GET PRICES then only re-prices this one (see saveSlot/skip-fresh).
-function editSlot(slot) {
-    if (collecting || running) return;
+async function editSlot(slot) {
+    if (collecting || running || starting) return;
+    // An item of a Guardian or Mercenary is only on the page while its block is unfolded.
+    const extra = extraOfIndex(slot.index);
+    if (extra && !slotButtons()[slot.index]) {
+        starting = true;
+        try {
+            await openBlock(extra);
+        } finally {
+            starting = false;
+        }
+    }
+    if (!slotButtons()[slot.index]) {
+        log(`Could not find the slot of ${slot.label} on the page.`, 'error');
+        foldOpenedBlocks();
+        return;
+    }
     collecting = true;
     collectMode = 'edit';
     collectIndex = slot.index;
@@ -1229,6 +1373,7 @@ function finishCollect(silent = false) {
     collectMode = null;
     awaitingDialog = false;
     closeModal();
+    setTimeout(foldOpenedBlocks, 400); // after the window is closed; folds only what this script unfolded
     ensureOverlayBar();
     setStatus('IDLE');
     syncButtons();
@@ -1563,7 +1708,9 @@ function gemRows() {
         .filter((s) => s.children.length === 0 && GEM_LEVEL.test(s.textContent.trim()))
         .map((s) => s.parentElement && s.parentElement.parentElement)
         .filter((row) => row && row.children.length === 3 && row.querySelector('img')
-            && !/item provided/i.test(row.textContent) && !row.closest('#nbp-panel, [role="dialog"]'));
+            && !/item provided/i.test(row.textContent) && !row.closest('#nbp-panel, [role="dialog"]')
+            // the skills a Mercenary comes with are part of it and need no buying
+            && !inBlock(row));
 }
 
 // Only events on the page's elements; the real mouse pointer and the scroll position are not touched.
