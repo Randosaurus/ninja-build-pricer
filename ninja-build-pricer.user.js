@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ninja-build-pricer
 // @namespace    ninja.build.pricer
-// @version      1.8
+// @version      1.8.1
 // @author       Rando
 // @description  Prices a whole poe.ninja build via the official trade site: collect one trade query per item, run them rate-limit friendly, show totals.
 // @homepageURL  https://gitea.com/Rando/ninja-build-pricer
@@ -244,7 +244,7 @@ function buildUi() {
                'color-scheme:dark;', // dark scrollbars
     },
         el('div', { style: 'background:#181a24; padding:12px 16px; border-bottom:1px solid #2a2e3d; display:flex; justify-content:space-between; align-items:center;' },
-            el('span', { textContent: '💰 Ninja Build Pricer v1.8', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
+            el('span', { textContent: '💰 Ninja Build Pricer v1.8.1', style: 'font-weight:bold; color:#f59e0b; font-size:18px;' }),
             ui.status),
         el('div', { style: 'padding:14px; display:flex; flex-direction:column; gap:18px; flex:1; overflow:hidden;' },
             el('div', { style: 'display:flex; gap:8px;' }, ui.collect, ui.collectAll, ui.skip, ui.run, ui.stop, ui.clear),
@@ -774,6 +774,9 @@ function exportList() {
 // An item's link is ninja's own <a href=".../trade/search/...">, or, while collecting, the
 // same element with its href moved to data-nbp-href (see hideHref).
 const TRADE_LINK = `a[href^="${TRADE_LINK_PREFIX}"], a[data-nbp-href]`;
+// ninja's item window is a native <dialog>; it used to be an element with role="dialog".
+const ITEM_WINDOW = 'dialog, [role="dialog"]';
+const MARKED_WINDOW = 'dialog[data-nbp-slot], [role="dialog"][data-nbp-slot]'; // the one of the current slot
 const AWAIT_DIALOG_MS = 5000;  // how long a clicked slot button may take to show its window
 const TRINKET_BASE = /thief.s trinket/i; // the only base type of the Trinket item class
 
@@ -814,7 +817,7 @@ function slotButtons() {
     const inBlocks = [];
     let own = 0;
     for (const button of document.querySelectorAll('button[title="Search on Trade"]')) {
-        if (button.closest('[role="dialog"]')) continue;
+        if (button.closest(ITEM_WINDOW)) continue;
         const block = blocks.find((b) => b.node.contains(button));
         if (!block) list[own++] = button;
         else if (block.extra) inBlocks.push([block.extra, button]);
@@ -940,10 +943,10 @@ const nextUnhandled = () => {
 // (a gem's, the consent dialog) are never mistaken for it. Before the marker is set,
 // or when collecting is over, the first window with a trade link is used.
 const itemDialog = () => {
-    const marked = document.querySelector('[role="dialog"][data-nbp-slot]');
+    const marked = document.querySelector(MARKED_WINDOW);
     if (marked) return marked;
     const link = document.querySelector(TRADE_LINK);
-    return link && link.closest('[role="dialog"]');
+    return link && link.closest(ITEM_WINDOW);
 };
 
 function closeModal() {
@@ -963,7 +966,7 @@ function closeAndAwait() {
 }
 
 function modalLabel(link, index) {
-    const dialog = link.closest('[role="dialog"]') || link.closest('div');
+    const dialog = link.closest(ITEM_WINDOW) || link.closest('div');
     const heading = dialog && dialog.querySelector('h1, h2, h3, h4');
     const text = ((heading && heading.textContent) || '').trim().replace(/\s+/g, ' ');
     return text ? text.slice(0, 60) : `Slot ${index + 1}`;
@@ -1077,7 +1080,7 @@ function ensureOverlayBar() {
             }
         } else {
             const fresh = [...document.querySelectorAll(TRADE_LINK)]
-                .map((link) => link.closest('[role="dialog"]'))
+                .map((link) => link.closest(ITEM_WINDOW))
                 .find((dialog) => dialog && !dialog.hasAttribute('data-nbp-slot'));
             if (fresh) {
                 fresh.setAttribute('data-nbp-slot', String(collectIndex));
@@ -1086,7 +1089,7 @@ function ensureOverlayBar() {
             }
         }
     }
-    const dialog = collecting ? document.querySelector('[role="dialog"][data-nbp-slot]') : null;
+    const dialog = collecting ? document.querySelector(MARKED_WINDOW) : null;
     const link = dialog && itemLink(dialog);
     if (!link) {
         if (existing) existing.remove();
@@ -1145,7 +1148,7 @@ function ensureOverlayBar() {
 function onSlotButtonClick(event) {
     if (!collecting || !event.isTrusted) return;
     const button = event.target.closest && event.target.closest('button[title="Search on Trade"]');
-    if (!button || button.closest('[role="dialog"], #nbp-panel')) return;
+    if (!button || button.closest(`${ITEM_WINDOW}, #nbp-panel`)) return;
     const index = slotButtons().indexOf(button);
     if (index < 0) return;
     collectIndex = index;
@@ -1159,7 +1162,7 @@ function onLinkClick(event) {
     const link = event.target.closest && event.target.closest(TRADE_LINK);
     if (!link || link.closest('#nbp-panel')) return;
     // Only the window opened for the current slot counts; gem windows etc. keep their normal behaviour.
-    const dialog = link.closest('[role="dialog"]');
+    const dialog = link.closest(ITEM_WINDOW);
     if (!dialog || dialog.getAttribute('data-nbp-slot') !== String(collectIndex)) return;
     if (link !== itemLink(dialog)) return;
     event.preventDefault();
@@ -1208,7 +1211,7 @@ function onHotkey(event) {
         skipSlot();
         return;
     }
-    const dialog = document.querySelector('[role="dialog"][data-nbp-slot]');
+    const dialog = document.querySelector(MARKED_WINDOW);
     const link = dialog && itemLink(dialog);
     if (!link || dialog.getAttribute('data-nbp-slot') !== String(collectIndex)) return;
     if (!saveSlot(dialog, link)) return;
@@ -1298,7 +1301,7 @@ function skipSlot() {
 // onLinkClick's check fails, our own preventDefault never runs, and ninja's link opens the
 // real trade site untouched - burning real rate-limit budget outside our own tracking.
 function forgetTrackedDialog() {
-    const dialog = document.querySelector('[role="dialog"][data-nbp-slot]');
+    const dialog = document.querySelector(MARKED_WINDOW);
     if (!dialog) return;
     dialog.removeAttribute('data-nbp-slot');
     dialog.removeAttribute('data-nbp-user');
@@ -1708,7 +1711,7 @@ function gemRows() {
         .filter((s) => s.children.length === 0 && GEM_LEVEL.test(s.textContent.trim()))
         .map((s) => s.parentElement && s.parentElement.parentElement)
         .filter((row) => row && row.children.length === 3 && row.querySelector('img')
-            && !/item provided/i.test(row.textContent) && !row.closest('#nbp-panel, [role="dialog"]')
+            && !/item provided/i.test(row.textContent) && !row.closest(`#nbp-panel, ${ITEM_WINDOW}`)
             // the skills a Mercenary comes with are part of it and need no buying
             && !inBlock(row));
 }
