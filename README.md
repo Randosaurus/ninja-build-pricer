@@ -2,7 +2,7 @@
 
 Userscript for [poe.ninja](https://poe.ninja) (Path of Exile 1 and 2). Prices the items and gems of a build and shows the total.
 
-Installation: install the Tampermonkey browser add-on, then open the [raw script file](https://gitea.com/Rando/ninja-build-pricer/raw/branch/main/ninja-build-pricer.user.js) and click Install. Tampermonkey checks for updates on its own.
+Installation: install the Tampermonkey browser add-on, then open the [raw script file](https://github.com/Randosaurus/ninja-build-pricer/raw/main/ninja-build-pricer.user.js) and click Install. Tampermonkey checks for updates on its own.
 
 ## Usage
 
